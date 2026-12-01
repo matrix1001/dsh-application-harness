@@ -51,42 +51,90 @@ export interface AppConversationSessions {
   }
 }
 
+/**
+ * The Workspace-list fields this client reads. The platform snapshot carries
+ * `items`; there is no second shape to keep in step.
+ */
+export interface AppConversationWorkspaceSnapshot {
+  readonly phase?: 'pending' | 'ready'
+  /** The registry-global archive set. */
+  readonly archivedSessionIds?: readonly string[]
+  /** Workspace rows. */
+  readonly items?: readonly { readonly workspaceId: string; readonly sessionIds: readonly string[] }[]
+}
+
 /** The small structural face of the client Workspace Controller this module uses. */
 export interface AppConversationWorkspaces {
   /** Create or resolve a Workspace over a directory. */
   create(input: { readonly path: string }): Promise<{ readonly workspaceId: string; readonly path: string }>
-  /** The Host-authoritative archive set; archived Sessions must not reopen as the area target. */
+  /** Archive a Session that never became the binding it was created for (best effort). */
+  archiveSession?(sessionId: string): Promise<void>
+  /** The Host-authoritative archive set and Session membership. */
   readonly list?: {
-    getSnapshot(): {
-      readonly archivedSessionIds?: readonly string[]
-      /** Workspace rows as the platform exposes them (shape differs by client release). */
-      readonly workspaces?: readonly { readonly workspaceId: string; readonly sessionIds: readonly string[] }[]
-      readonly byId?: Readonly<Record<string, { readonly workspaceId: string; readonly sessionIds?: readonly string[] }>>
-    }
+    getSnapshot(): AppConversationWorkspaceSnapshot
+    /** Watch the Workspace registry; a membership change is how a Session joins or leaves. */
+    subscribe?(listener: () => void): () => void
+  }
+}
+
+/** The Workspace-registry facts one read exposes. */
+export interface WorkspaceGroups {
+  /** Whether the full list has arrived; a pending list cannot prove a Session gone. */
+  readonly ready: boolean
+  /** Every Session accounted to any Workspace, across all Workspaces. */
+  readonly sessions: ReadonlySet<string>
+  /** The registry-global archive set. */
+  readonly archived: ReadonlySet<string>
+  /** Every Workspace row, in Host order. */
+  readonly rows: readonly { readonly workspaceId: string; readonly sessionIds: readonly string[] }[]
+}
+
+/**
+ * Read the registry-global archive set. It is present on the Workspace
+ * snapshot independently of whether that snapshot exposes the rows, so a
+ * caller that only needs "is this Session archived" does not depend on the
+ * liveness shape.
+ * @param workspaces - the Workspace face, when mounted.
+ * @returns the archive set, or undefined when the face is absent.
+ */
+export function readWorkspaceArchive(workspaces: AppConversationWorkspaces | undefined): ReadonlySet<string> | undefined {
+  const snapshot = workspaces?.list?.getSnapshot()
+  return snapshot === undefined ? undefined : new Set(snapshot.archivedSessionIds ?? [])
+}
+
+/**
+ * Read the Workspace registry once, independent of which Workspace the client
+ * currently displays. `undefined` means the composition has no list or the
+ * snapshot does not expose rows; neither may be treated as "no Sessions".
+ * @param workspaces - the Workspace face, when mounted.
+ * @returns the groups, or undefined when the registry cannot be read.
+ */
+export function readWorkspaceGroups(workspaces: AppConversationWorkspaces | undefined): WorkspaceGroups | undefined {
+  const snapshot = workspaces?.list?.getSnapshot()
+  if (snapshot === undefined) return undefined
+  const listed = snapshot.items
+  if (listed === undefined) return undefined
+  const rows = listed.map(row => ({ workspaceId: row.workspaceId, sessionIds: row.sessionIds ?? [] }))
+  return {
+    ready: snapshot.phase !== 'pending',
+    sessions: new Set(rows.flatMap(row => row.sessionIds)),
+    archived: readWorkspaceArchive(workspaces) ?? new Set<string>(),
+    rows,
   }
 }
 
 /** The one host command this module uses; optional because a keyless composition may not mount it. */
 export interface AppConversationRemote {
-  /** The host's absolute suggested path for a first-use Workspace. */
-  readonly suggestedAppConversationPath?: () => Promise<
+  /** Ensure the configured conversation directory exists and answer its real path. */
+  readonly ensureConversationWorkspace?: () => Promise<
     { readonly ok: true; readonly value: string } | { readonly ok: false }
-  >
-  readonly prepareAppConversationWorkspace?: (path: string) => Promise<
-    { readonly ok: true; readonly value: string } | { readonly ok: false }
-  >
-  readonly registerAppConversation?: (sessionId: string) => Promise<
-    { readonly ok: true; readonly value: boolean } | { readonly ok: false }
-  >
-  readonly clearAppConversation?: (sessionId?: string) => Promise<
-    { readonly ok: true; readonly value: boolean } | { readonly ok: false }
   >
   readonly setAppConversationContext?: (sessionId: string, context: JsonValue | null) => Promise<
-    { readonly ok: true; readonly value: boolean } | { readonly ok: false }
+    { readonly ok: true; readonly value: string | null } | { readonly ok: false }
   >
-  /** The host's authoritative application-area Session list, for merging on area open. */
-  readonly appConversations?: () => Promise<
-    { readonly ok: true; readonly value: readonly string[] } | { readonly ok: false }
+  /** The host's authoritative area lists, for merging on area open. */
+  readonly appAreaSessions?: () => Promise<
+    { readonly ok: true; readonly value: { readonly conversations: readonly string[]; readonly development: readonly { readonly sessionId: string; readonly appId: string }[] } } | { readonly ok: false }
   >
 }
 
@@ -122,7 +170,7 @@ export interface AppConversationService {
    * @param path - an existing or newly created directory chosen by the human.
    * @returns the retained reference.
    */
-  setup(path: string): Promise<ConversationSession>
+  setup(path?: string): Promise<ConversationSession>
   /** The remembered target, for the pane title/status. */
   target(): AppConversationTarget | undefined
   /** Every remembered application-area conversation, in creation order. */
@@ -144,7 +192,9 @@ export interface AppConversationService {
    * A no-op before setup; the host verifies the pointer at send time.
    * @param page - the current application page, or undefined to clear.
    */
-  setPage(page: AppConversationPage | undefined): Promise<void>
+  setPage(page: AppConversationPage | undefined): Promise<string | null>
+  /** The host-assigned page id of one Session's last accepted report. */
+  pageId(sessionId?: string): string | undefined
   /**
    * Whether the current page is attached to the next message. Turning it off
    * clears the host pointer immediately; turning it on reports the latest page.
@@ -170,30 +220,6 @@ export interface AppConversationOptions {
 export function createAppConversation({
   sessions, workspaces, remote, preferences,
 }: AppConversationOptions): AppConversationService {
-  /**
-   * Mark the Session on the host. A composition without the scoped bridge is
-   * allowed (the Session stays a normal conversation); an explicit refusal from
-   * the host is an error the caller must not hide.
-   */
-  const mark = async (sessionId: string): Promise<'ok' | 'unavailable' | 'refused'> => {
-    /* v8 ignore next 2 -- a composition without the scoped bridge is covered by the open-no-bridge test */
-    if (typeof remote.registerAppConversation !== 'function') return 'unavailable'
-    try {
-      const result = await remote.registerAppConversation(sessionId)
-      if (!result.ok) return 'unavailable'
-      return result.value ? 'ok' : 'refused'
-    } catch {
-      return 'unavailable'
-    }
-  }
-
-  /** Mark a Session and fail loudly when the host refuses to register it. */
-  const markOrThrow = async (sessionId: string): Promise<void> => {
-    if (await mark(sessionId) === 'refused') {
-      throw new Error('the host refused to register this application conversation')
-    }
-  }
-
   const remembered = (): readonly AppConversationTarget[] => {
     const snapshot = preferences.getSnapshot()
     return snapshot.appConversations ?? (snapshot.appConversation === undefined ? [] : [snapshot.appConversation])
@@ -201,8 +227,7 @@ export function createAppConversation({
 
   /** An archived Session is still retainable, but it must never own the area pane. */
   const archived = (sessionId: string): boolean => {
-    const snapshot = workspaces?.list?.getSnapshot()
-    return snapshot?.archivedSessionIds?.includes(sessionId) === true
+    return readWorkspaceArchive(workspaces)?.has(sessionId) === true
   }
 
   const remember = (targets: readonly AppConversationTarget[], active: AppConversationTarget | undefined): void => {
@@ -222,15 +247,8 @@ export function createAppConversation({
 
   /** Resolve the Workspace that owns one Session, when the platform exposes the grouping. */
   const workspaceIdOf = (sessionId: string): string | undefined => {
-    /* v8 ignore next -- compositions without a workspace list simply cannot restore a target */
-    const snapshot = workspaces?.list?.getSnapshot()
-    const row = snapshot?.workspaces?.find(workspace => workspace.sessionIds.includes(sessionId))
-    if (row !== undefined) return row.workspaceId
-    for (const value of Object.values(snapshot?.byId ?? {})) {
-      /* v8 ignore next -- a workspace row without a session list cannot own this Session */
-      if (value.sessionIds?.includes(sessionId) === true) return value.workspaceId
-    }
-    return undefined
+    const row = readWorkspaceGroups(workspaces)?.rows.find(workspace => workspace.sessionIds.includes(sessionId))
+    return row?.workspaceId
   }
 
   /** The last page the browser reported, even before setup created the target. */
@@ -239,20 +257,27 @@ export function createAppConversation({
   const contextEnabled = new Map<string, boolean>()
 
   /** Drop the previous target's host pointer when the dock switches Sessions. */
+  const pageIds = new Map<string, string>()
   const clearHostContext = async (sessionId: string | undefined): Promise<void> => {
     if (sessionId === undefined || typeof remote.setAppConversationContext !== 'function') return
+    pageIds.delete(sessionId)
     try { await remote.setAppConversationContext(sessionId, null) } catch { /* host context is optional */ }
   }
 
-  const sendPage = async (): Promise<void> => {
+  const sendPage = async (): Promise<string | null> => {
     const target = preferences.getSnapshot().appConversation
-    if (target === undefined || typeof remote.setAppConversationContext !== 'function') return
+    if (target === undefined || typeof remote.setAppConversationContext !== 'function') return null
     try {
       /* v8 ignore next -- the disabled/empty page half is covered by the context-switch tests */
-      await remote.setAppConversationContext(target.sessionId, contextEnabled.get(target.sessionId) === false || lastPage === undefined ? null : lastPage as unknown as JsonValue)
+      const result = await remote.setAppConversationContext(target.sessionId, contextEnabled.get(target.sessionId) === false || lastPage === undefined ? null : lastPage as unknown as JsonValue)
+      const pageId = result.ok ? result.value : null
+      if (pageId === null) pageIds.delete(target.sessionId)
+      else pageIds.set(target.sessionId, pageId)
+      return pageId
     } catch {
       // The host context reader is optional; a failed report must not break the
       // application page or the conversation pane.
+      return null
     }
   }
 
@@ -262,7 +287,6 @@ export function createAppConversation({
     if (current === undefined) return
     const remaining = remembered().filter(target => target.sessionId !== current.sessionId && !archived(target.sessionId))
     remember(remaining, remaining[0])
-    try { void remote.clearAppConversation?.(current.sessionId).catch(() => {}) } catch { /* the host is optional here */ }
   }
 
   /** Forget one remembered target (used when it is no longer a live application conversation). */
@@ -270,7 +294,6 @@ export function createAppConversation({
     const current = preferences.getSnapshot().appConversation
     const remaining = remembered().filter(target => target.sessionId !== sessionId && !archived(target.sessionId))
     remember(remaining, current?.sessionId === sessionId ? remaining[0] : current)
-    try { void remote.clearAppConversation?.(sessionId).catch(() => {}) } catch { /* the host is optional here */ }
   }
 
   return {
@@ -278,11 +301,11 @@ export function createAppConversation({
     targets: () => remembered().filter(target => !archived(target.sessionId)),
 
     async reconcile(): Promise<void> {
-      const host = remote.appConversations === undefined
+      const host = remote.appAreaSessions === undefined
         ? undefined
-        : await remote.appConversations().catch(() => ({ ok: false as const }))
+        : await remote.appAreaSessions().catch(() => ({ ok: false as const }))
       if (host !== undefined && !host.ok) return
-      const hostIds = host?.ok === true ? host.value : []
+      const hostIds = host?.ok === true ? host.value.conversations : []
       const live = liveSessions()
       const archivedSet = new Set(workspaces?.list?.getSnapshot()?.archivedSessionIds ?? [])
       const previous = remembered()
@@ -318,13 +341,6 @@ export function createAppConversation({
       const active = preferences.getSnapshot().appConversation
       const nextActive = active === undefined ? undefined : kept.find(target => target.sessionId === active.sessionId)
       remember(kept, nextActive ?? kept.find(target => !archivedSet.has(target.sessionId)))
-      // Clean marks for Sessions the platform no longer has; archived marks
-      // stay so unarchiving restores the area identity.
-      if (live === undefined) return
-      for (const sessionId of hostIds) {
-        if (live.has(sessionId) || archivedSet.has(sessionId) || typeof remote.clearAppConversation !== 'function') continue
-        try { await remote.clearAppConversation(sessionId) } catch { /* best effort */ }
-      }
     },
 
     async select(sessionId: string): Promise<ConversationSession | undefined> {
@@ -336,7 +352,6 @@ export function createAppConversation({
         if (previous?.sessionId !== undefined && previous.sessionId !== target.sessionId) await clearHostContext(previous.sessionId)
         const reference = sessions.retain(target.sessionId, { source: 'applicationHarnessConversation', facets: { conversation: true } })
         remember(remembered(), target)
-        await markOrThrow(target.sessionId)
         await sendPage()
         return reference
       } catch {
@@ -359,20 +374,24 @@ export function createAppConversation({
       const target = { workspaceId: active.workspaceId, sessionId }
       if (active.sessionId !== sessionId) await clearHostContext(active.sessionId)
       remember([...remembered(), target], target)
-      const reference = sessions.retain(sessionId, { source: 'applicationHarnessConversation', facets: { conversation: true } })
       try {
-        await markOrThrow(sessionId)
+        const reference = sessions.retain(sessionId, { source: 'applicationHarnessConversation', facets: { conversation: true } })
+        await sendPage()
+        return reference
       } catch (error) {
         drop(sessionId)
         throw error
       }
-      await sendPage()
-      return reference
     },
 
-    async setPage(page: AppConversationPage | undefined): Promise<void> {
+    async setPage(page: AppConversationPage | undefined): Promise<string | null> {
       lastPage = page
-      await sendPage()
+      return await sendPage()
+    },
+
+    pageId: (sessionId?: string) => {
+      const target = sessionId ?? preferences.getSnapshot().appConversation?.sessionId
+      return target === undefined ? undefined : pageIds.get(target)
     },
 
     async setContextEnabled(enabled: boolean, sessionId?: string): Promise<void> {
@@ -393,7 +412,6 @@ export function createAppConversation({
       }
       try {
         const reference = sessions.retain(target.sessionId, { source: 'applicationHarnessConversation', facets: { conversation: true } })
-        await markOrThrow(target.sessionId)
         await sendPage()
         return reference
       } catch {
@@ -404,28 +422,20 @@ export function createAppConversation({
       }
     },
 
-    async setup(path: string): Promise<ConversationSession> {
-      const trimmed = path.trim()
-      if (trimmed === '') throw new Error('application conversation workspace path is empty')
+    async setup(_path?: string): Promise<ConversationSession> {
       if (workspaces === undefined) throw new Error('workspace controller is unavailable')
-      let prepared = trimmed
-      if (typeof remote.prepareAppConversationWorkspace === 'function') {
-        const result = await remote.prepareAppConversationWorkspace(trimmed)
-        if (!result.ok) throw new Error('the application conversation workspace could not be prepared')
-        prepared = result.value
-      }
-      const workspace = await workspaces.create({ path: prepared })
+      if (typeof remote.ensureConversationWorkspace !== 'function') throw new Error('the application conversation workspace is unavailable')
+      const ensured = await remote.ensureConversationWorkspace()
+      if (!ensured.ok) throw new Error('the application conversation workspace could not be prepared')
+      const workspace = await workspaces.create({ path: ensured.value })
       const sessionId = await sessions.create({ workspaceId: workspace.workspaceId, cwd: workspace.path, agentPreset: 'standard' })
       const target = { workspaceId: workspace.workspaceId, sessionId }
       remember([...remembered(), target], target)
       try {
         const reference = sessions.retain(sessionId, { source: 'applicationHarnessConversation', facets: { conversation: true } })
-        await markOrThrow(sessionId)
         await sendPage()
         return reference
       } catch (cause) {
-        // The Workspace was created but the pane cannot bind: forget the
-        // half-made target so the next attempt is a clean first use.
         clear()
         throw cause
       }

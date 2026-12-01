@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" width="1200" height="560" role="img" aria-labelledby="perm-title perm-desc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif">
+<title id="perm-title">权限与连接：一次调用要过什么</title>
+<desc id="perm-desc">应用先声明能力和开放操作，用户再给长期授权和操作策略；每次调用检查身份、声明和授权，需要时确认，结果写入基本调用历史。平台能力和公开操作是两条入口。</desc>
+<defs>
+  <marker id="perm-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <path d="M0 0L10 5L0 10Z" fill="#4d6bfe"/>
+  </marker>
+</defs>
+<rect x="0" y="0" width="1200" height="560" rx="0" fill="#ffffff"/>
+<text x="40" y="40" font-size="12" font-weight="600" fill="#4d6bfe">权限与连接</text>
+<text x="40" y="72" font-size="26" font-weight="600" fill="#1f2329">一次调用要过什么</text>
+<text x="40" y="100" font-size="14" font-weight="400" fill="#4e5969">声明、授权、调用时检查和历史是四件不同的事。</text>
+<rect x="40" y="140" width="200" height="190" rx="12" fill="#ffffff" stroke="#e5e6eb" stroke-width="1"/>
+<circle cx="62" cy="168" r="11" fill="#eef2ff"/>
+<text x="62" y="173" font-size="12" font-weight="600" fill="#4d6bfe" text-anchor="middle">1</text>
+<text x="82" y="174" font-size="17" font-weight="600" fill="#1f2329">应用声明</text>
+<text x="60" y="212" font-size="13" font-weight="400" fill="#4e5969">能力：模型 / 网络 / 进程</text>
+<text x="60" y="238" font-size="13" font-weight="400" fill="#4e5969">存储；开放操作：对谁开放</text>
+<path d="M244 235L266 235" fill="none" stroke="#4d6bfe" stroke-width="2" marker-end="url(#perm-arrow)"/>
+<rect x="270" y="140" width="200" height="190" rx="12" fill="#ffffff" stroke="#e5e6eb" stroke-width="1"/>
+<circle cx="292" cy="168" r="11" fill="#eef2ff"/>
+<text x="292" y="173" font-size="12" font-weight="600" fill="#4d6bfe" text-anchor="middle">2</text>
+<text x="312" y="174" font-size="17" font-weight="600" fill="#1f2329">用户设置</text>
+<text x="290" y="212" font-size="13" font-weight="400" fill="#4e5969">平台能力：长期授权</text>
+<text x="290" y="238" font-size="13" font-weight="400" fill="#4e5969">每条操作：默认策略</text>
+<text x="290" y="264" font-size="13" font-weight="400" fill="#4e5969">用户可覆盖</text>
+<path d="M474 235L496 235" fill="none" stroke="#4d6bfe" stroke-width="2" marker-end="url(#perm-arrow)"/>
+<rect x="500" y="140" width="200" height="190" rx="12" fill="#ffffff" stroke="#e5e6eb" stroke-width="1"/>
+<circle cx="522" cy="168" r="11" fill="#eef2ff"/>
+<text x="522" y="173" font-size="12" font-weight="600" fill="#4d6bfe" text-anchor="middle">3</text>
+<text x="542" y="174" font-size="17" font-weight="600" fill="#1f2329">调用时检查</text>
+<text x="520" y="212" font-size="13" font-weight="400" fill="#4e5969">身份 / 声明 / 授权</text>
+<text x="520" y="238" font-size="13" font-weight="400" fill="#4e5969">需要时确认</text>
+<path d="M704 235L726 235" fill="none" stroke="#4d6bfe" stroke-width="2" marker-end="url(#perm-arrow)"/>
+<rect x="730" y="140" width="200" height="190" rx="12" fill="#ffffff" stroke="#e5e6eb" stroke-width="1"/>
+<circle cx="752" cy="168" r="11" fill="#eef2ff"/>
+<text x="752" y="173" font-size="12" font-weight="600" fill="#4d6bfe" text-anchor="middle">4</text>
+<text x="772" y="174" font-size="17" font-weight="600" fill="#1f2329">结果</text>
+<text x="750" y="212" font-size="13" font-weight="400" fill="#4e5969">允许 / 确认 / 拒绝</text>
+<text x="750" y="238" font-size="13" font-weight="400" fill="#4e5969">拒绝也写入历史</text>
+<path d="M934 235L956 235" fill="none" stroke="#4d6bfe" stroke-width="2" marker-end="url(#perm-arrow)"/>
+<rect x="960" y="140" width="200" height="190" rx="12" fill="#ffffff" stroke="#e5e6eb" stroke-width="1"/>
+<circle cx="982" cy="168" r="11" fill="#eef2ff"/>
+<text x="982" y="173" font-size="12" font-weight="600" fill="#4d6bfe" text-anchor="middle">5</text>
+<text x="1002" y="174" font-size="17" font-weight="600" fill="#1f2329">调用历史</text>
+<text x="980" y="212" font-size="13" font-weight="400" fill="#4e5969">谁调用了什么</text>
+<text x="980" y="238" font-size="13" font-weight="400" fill="#4e5969">结果与失败原因</text>
+<text x="980" y="264" font-size="13" font-weight="400" fill="#4e5969">历史可能不完整</text>
+<rect x="40" y="360" width="550" height="100" rx="12" fill="#fbfcfd" stroke="#e5e6eb" stroke-width="1"/>
+<text x="70" y="394" font-size="17" font-weight="600" fill="#1f2329">平台能力</text>
+<text x="70" y="420" font-size="14" font-weight="400" fill="#4e5969">模型 · 网络 · 进程 · 存储</text>
+<text x="70" y="444" font-size="13" font-weight="400" fill="#86909c">声明 + 用户授权；缺一项就拒绝。</text>
+<rect x="610" y="360" width="550" height="100" rx="12" fill="#f7f9ff" stroke="#c9d7ff" stroke-width="1"/>
+<text x="640" y="394" font-size="17" font-weight="600" fill="#1f2329">公开操作</text>
+<text x="640" y="420" font-size="14" font-weight="400" fill="#4e5969">会话 AI · 其他应用</text>
+<text x="640" y="444" font-size="13" font-weight="400" fill="#86909c">开放策略 + 用户覆盖；需要时逐次确认。</text>
+<text x="600" y="520" font-size="14" font-weight="400" fill="#4e5969" text-anchor="middle">应用不能自己授权；页面上下文和业务参数都不能绕过检查。</text>
+</svg>

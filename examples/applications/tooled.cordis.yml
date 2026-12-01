@@ -7,7 +7,7 @@
 # anchor.
 #
 # 本组合经 `include`（`./cordis.yml`）+ `patches[0].insert` 挂载六行（`session`、
-# `session-projection`、`system-prompt`、`tools`、`tool-executor-native`、`app-tool-bridge`），**没有自己的
+# `session-projection`、`system-prompt`、`tools`、`tool-registry-native`、`app-tool-bridge`），**没有自己的
 # 行列表**；机械行有效行集 = include 源的 `application-runtime` + 本补丁新增的
 # `app-tool-bridge`。其余是平台行，不算机械行。机械行集由
 # `scripts/verify-example-compositions.mjs` 门禁守护——门禁对 include+insert
@@ -40,10 +40,11 @@
             name: '@deepseek-ai/dsh-system-prompt'
           - id: tools
             name: '@deepseek-ai/dsh-tools'
-          # Tool execution is an explicit plugin on the 0.2.2 line: `tools`
-          # registers and resolves, the executor owns dispatch and cancellation.
-          - id: tool-executor-native
-            name: '@deepseek-ai/dsh-tool-executor-native'
+          # Tool execution is an explicit plugin on the 0.2.3 line: `tools`
+          # routes to the native root registry, which owns registration and
+          # dispatch; `ctx.tools.execute()` runs the batch.
+          - id: tool-registry-native
+            name: '@deepseek-ai/dsh-tool-registry-native'
           # The tooled smoke extends the keyless notes row with the platform
           # tool face, proving an AI-open operation becomes a tool.
           - id: app-tool-bridge

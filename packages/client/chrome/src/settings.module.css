@@ -108,7 +108,8 @@
   padding: 0 var(--app-space-inline);
   border: 1px solid var(--dsw-alias-border-l3);
   border-radius: 999px;
-  color: var(--dsw-alias-label-tertiary);
+  /* The badge is a label, not decoration: keep it at the AA secondary label. */
+  color: var(--dsw-alias-label-secondary);
   font-size: var(--app-font-caption);
   font-weight: 400;
   white-space: nowrap;

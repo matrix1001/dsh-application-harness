@@ -27,7 +27,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
-  UNRESOLVED, apiProblems, collectSurface, collectSurfaces, definedSignatures, exportedSymbols, reExportedFrom,
+  UNRESOLVED, apiProblems, collectSurface, collectSurfaces, definedSignatures, exportedSymbols, importedFrom, reExportedFrom,
   staleSurfaces, starReExports, stripComments, surfaceOf, surfaceScope, verify,
 } from '../verify-api-snapshot.mjs'
 
@@ -127,7 +127,23 @@ test('a braced member does not end a declaration: unions, intersections, arrays 
     // ...and a body that IS the whole declaration still ends there: the last
     // `}` is followed by nothing, not by a continuation.
     'export interface After { z: 1 }',
-  ])
+])
+
+test('class private members are not part of the public signature', () => {
+  withWorkspace((root) => {
+    const path = write(root, 'class.d.ts', [
+      'export declare class Box {',
+      '    private secret: string;',
+      '    readonly value: string;',
+      '    private method(): void;',
+      '    constructor(value: string);',
+      '}',
+      '',
+    ].join('\n'))
+    const surface = surfaceOfFile(path)
+    assert.equal(surface.Box, 'export declare class Box { readonly value: string; constructor(value: string); }')
+  })
+})
 })
 
 test('stripComments leaves a URL inside a type alone', () => {
@@ -140,6 +156,18 @@ test('re-export edges name the module they came from', () => {
     ['A', { local: 'A', specifier: './x.ts' }],
     ['C', { local: 'b', specifier: './x.ts' }],
     ['D', { local: 'D', specifier: undefined }],
+  ])
+})
+
+test('mixed type re-exports name the type, not the `type` marker', () => {
+  assert.deepEqual([...reExportedFrom("export { Button, type ButtonProps, type Config as WidgetConfig } from './ui.ts';")], [
+    ['Button', { local: 'Button', specifier: './ui.ts' }],
+    ['ButtonProps', { local: 'ButtonProps', specifier: './ui.ts' }],
+    ['WidgetConfig', { local: 'Config', specifier: './ui.ts' }],
+  ])
+  assert.deepEqual([...importedFrom("import { A, type B } from './x.ts';")], [
+    ['A', './x.ts'],
+    ['B', './x.ts'],
   ])
 })
 
@@ -477,6 +505,21 @@ test('a declaration older than its sources makes the gate refuse to judge', () =
   })
 })
 
+test('a non-declaration source edit does not make the type surface stale', () => {
+  withWorkspace((root) => {
+    const { declaration } = fixtureWithSource(root, {
+      declarationAt: new Date('2026-01-01T00:00:00Z'),
+      sourceAt: new Date('2025-12-31T00:00:00Z'),
+    })
+    const style = write(root, 'packages/x/pkg/src/style.css', 'body { color: red }\n')
+    utimesSync(style, new Date('2026-01-02T00:00:00Z'), new Date('2026-01-02T00:00:00Z'))
+    assert.deepEqual(staleSurfaces(root, new Set([declaration])), [])
+    const extra = write(root, 'packages/x/pkg/src/extra.ts', 'export const extra = 1\n')
+    utimesSync(extra, new Date('2026-01-03T00:00:00Z'), new Date('2026-01-03T00:00:00Z'))
+    assert.equal(staleSurfaces(root, new Set([declaration])).length, 1)
+  })
+})
+
 test('a stale tree cannot re-record: --update refuses and leaves the snapshot alone', () => {
   // Guarding the comparison alone would be too late. Re-recording from a stale
   // tree writes a public-surface fact into the repo that the source no longer
@@ -512,6 +555,23 @@ test('inside the grace window the gate still judges', () => {
     fixtureWithSource(root, { declarationAt, sourceAt: new Date(declarationAt.getTime() + 1000) })
     assert.equal(verify({ root, update: true, log: () => {}, error: () => {} }), 0)
     assert.equal(verify({ root, log: () => {}, error: () => {} }), 0)
+  })
+})
+
+test('a warm tsc build record keeps an unchanged declaration fresh', () => {
+  withWorkspace((root) => {
+    const { declaration } = fixtureWithSource(root, {
+      declarationAt: new Date('2026-01-01T00:00:00Z'),
+      sourceAt: new Date('2026-01-02T00:00:00Z'),
+    })
+    const reads = new Set([declaration])
+    assert.equal(staleSurfaces(root, reads).length, 1)
+    // `tsc -b` checked the project after the source edit and chose not to
+    // re-emit the identical declaration; its build record is the evidence.
+    const buildInfo = join(root, 'packages/x/pkg/lib/tsconfig.tsbuildinfo')
+    writeFileSync(buildInfo, '{}')
+    utimesSync(buildInfo, new Date('2026-01-03T00:00:00Z'), new Date('2026-01-03T00:00:00Z'))
+    assert.deepEqual(staleSurfaces(root, reads), [])
   })
 })
 

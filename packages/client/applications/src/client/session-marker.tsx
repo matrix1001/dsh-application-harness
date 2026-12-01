@@ -13,13 +13,13 @@
 import type { ReactNode } from 'react'
 import { IconCodeOutlineRegular, IconNewChatOutlineRegular } from '@matrix1001/dsh-application-harness-client-chrome'
 import type { SnapshotSelectorHook } from '@matrix1001/dsh-application-harness-client-chrome'
-import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 // Type-only: the workspace row slot this marker registers into.
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { ApplicationPreferences } from './preferences.ts'
 import css from './ApplicationsArea.module.css'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface GlobalStandardProps {
     /** The area layout preferences, contributed by the applications plugin root. */
     readonly useApplicationsPreferences?: SnapshotSelectorHook<ApplicationPreferences>

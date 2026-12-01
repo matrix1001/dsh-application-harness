@@ -1,12 +1,9 @@
-/* The home dashboard: one activity strip over a two-column card grid. */
+/* The home dashboard: a briefing and change feed beside a compact status rail. */
 
 .page {
   display: flex;
   flex-direction: column;
   gap: var(--app-space-section, 16px);
-  /* The shell already supplies the page frame (--app-page-*). A second inset
-     here made Home's content narrower than every other application. */
-  container-type: inline-size;
 }
 
 .head {
@@ -24,36 +21,11 @@
   gap: var(--app-space-inline, 8px);
 }
 
-/* The page's tool row: the read time and the manual refresh, kept on the
-   header's own line so the first data row does not move down. */
 .tools {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--app-space-group, 8px);
-}
-
-.refreshButton {
-  min-height: 32px;
-  padding: 0 var(--app-space-block, 12px);
-  border: 1px solid var(--app-border, #e5e6eb);
-  border-radius: var(--app-radius-md, 8px);
-  background: var(--app-panel, #fff);
-  color: var(--app-text-2, #4e5969);
-  font: inherit;
-  font-size: var(--app-font-meta, 12px);
-  cursor: pointer;
-}
-
-.refreshButton:disabled {
-  color: var(--app-text-muted, #86909c);
-  cursor: default;
-}
-
-@media (hover: hover) {
-  .refreshButton:not(:disabled):hover {
-    background: var(--app-hover, #f2f3f5);
-  }
 }
 
 .title {
@@ -69,59 +41,463 @@
   white-space: nowrap;
 }
 
+.refreshButton,
+.clearButton,
+.filter,
+.briefingGenerate,
+.briefingRegenerate,
+.retry,
+.cardOpen {
+  min-height: 32px;
+  padding: 0 var(--app-space-block, 12px);
+  border: 1px solid var(--app-border, #e5e6eb);
+  border-radius: var(--app-radius-md, 8px);
+  background: var(--app-panel, #fff);
+  color: var(--app-text-2, #4e5969);
+  font: inherit;
+  font-size: var(--app-font-meta, 12px);
+  cursor: pointer;
+}
 
+.refreshButton:disabled,
+.clearButton:disabled,
+.briefingGenerate:disabled,
+.briefingRegenerate:disabled,
+.retry:disabled {
+  color: var(--app-text-muted, #86909c);
+  cursor: default;
+}
 
-.activity {
+@media (hover: hover) {
+  .refreshButton:not(:disabled):hover,
+  .clearButton:not(:disabled):hover,
+  .briefingGenerate:not(:disabled):hover,
+  .briefingRegenerate:not(:disabled):hover,
+  .retry:not(:disabled):hover,
+  .cardOpen:hover {
+    background: var(--app-hover, #f2f3f5);
+  }
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(280px, 1fr);
+  gap: var(--app-space-section, 16px);
+  align-items: start;
+}
+
+.main,
+.side {
   display: flex;
   flex-direction: column;
-  gap: var(--app-space-inline, 8px);
-  padding: var(--app-space-section, 16px);
+  gap: var(--app-space-section, 16px);
+  min-width: 0;
+}
+
+/* The strip is the narrow composition's stand-in for the right-hand cards. */
+.quickStatus {
+  display: none;
+}
+
+@container (max-width: 1040px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Below the two-column layout the cards sit after the change feed; a compact
+     count strip keeps the three applications' state on the first screen without
+     moving the briefing/feed reading order. */
+  .quickStatus {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: var(--app-space-group, 8px);
+  }
+
+  /* The right column (weekly stats + full cards) is the wide composition; the
+     strip above replaces its counts here, and the feed already carries the
+     recent items and per-app state. */
+  .side {
+    display: none;
+  }
+}
+
+.quickStat {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--app-space-hairline, 2px);
+  min-width: 0;
+  padding: 8px 12px;
   border: 1px solid var(--app-border, #e5e6eb);
   border-radius: var(--app-radius-lg, 12px);
   background: var(--app-panel, #fff);
+  color: var(--app-text, #1d2129);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
-.activityHead {
-  display: flex;
-  align-items: center;
-  gap: var(--app-space-group, 8px);
-  margin: 0;
+@media (hover: hover) {
+  .quickStat:hover {
+    background: var(--app-hover, #f2f3f5);
+  }
+}
+
+.quickStatName {
   color: var(--app-text-2, #4e5969);
   font-size: var(--app-font-meta, 12px);
   font-weight: 600;
 }
 
-.dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--app-accent, #4d6bfe);
+.quickStatValue {
+  color: var(--app-text, #1d2129);
+  font-size: var(--app-font-body, 13px);
+  overflow-wrap: anywhere;
 }
 
-.activityRow {
+/* ── briefing ─────────────────────────────────────────────────────────────── */
+
+.briefing {
   display: flex;
+  flex-direction: column;
+  gap: var(--app-space-block, 12px);
+  padding: var(--app-space-section, 16px);
+  border: 1px solid var(--app-border, #e5e6eb);
+  border-left: 3px solid var(--app-accent, #4d6bfe);
+  border-radius: var(--app-radius-lg, 12px);
+  background: linear-gradient(180deg, var(--app-panel, #fff), var(--app-panel-soft, #f7f8fa));
+}
+
+.briefingHead {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--app-space-inline, 8px);
+}
+
+.briefingHeadMain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--app-space-group, 8px);
+}
+
+.briefingTitle,
+.sectionTitle {
+  margin: 0;
+  color: var(--app-text, #1d2129);
+  font-size: var(--app-font-body, 13px);
+  font-weight: 600;
+}
+
+.briefingBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--app-space-block, 12px);
+}
+
+.briefingIntro {
+  margin: 0;
+  color: var(--app-text-2, #4e5969);
+  font-size: var(--app-font-body, 13px);
+  line-height: 1.7;
+}
+
+.briefingPrivacy {
+  margin: 0;
+  color: var(--app-text-muted, #86909c);
+  font-size: var(--app-font-meta, 12px);
+  line-height: 1.7;
+}
+
+.briefingGenerate {
+  align-self: flex-start;
+  border-color: var(--app-accent, #4d6bfe);
+  background: var(--app-accent, #4d6bfe);
+  color: #fff;
+}
+
+@media (hover: hover) {
+  .briefingGenerate:not(:disabled):hover {
+    opacity: 0.9;
+    background: var(--app-accent, #4d6bfe);
+  }
+}
+
+.briefingLoading {
+  margin: 0;
+  color: var(--app-text-2, #4e5969);
+  font-size: var(--app-font-body, 13px);
+}
+
+.briefingLoadingRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--app-space-group, 8px);
+}
+
+.briefingFailure {
+  display: flex;
+  flex-direction: column;
+  gap: var(--app-space-group, 8px);
+  padding: var(--app-space-block, 12px);
+  border: 1px solid var(--app-border-soft, #f2f3f5);
+  border-radius: var(--app-radius-md, 8px);
+  background: var(--app-panel, #fff);
+  color: var(--app-text-2, #4e5969);
+  font-size: var(--app-font-body, 13px);
+}
+
+.briefingFailure p {
+  margin: 0;
+}
+
+.briefingFailureActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--app-space-group, 8px);
+}
+
+.briefingLists {
+  display: flex;
+  flex-direction: column;
+  gap: var(--app-space-block, 12px);
+}
+
+.briefingList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--app-space-group, 8px);
+}
+
+.briefingListTitle {
+  margin: 0;
+  color: var(--app-text-muted, #86909c);
+  font-size: var(--app-font-meta, 12px);
+  font-weight: 600;
+}
+
+.briefingItems {
+  display: flex;
+  flex-direction: column;
+  gap: var(--app-space-tight, 4px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.briefingItem {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: 'title app' 'reason reason';
+  align-items: baseline;
+  gap: var(--app-space-hairline, 2px) var(--app-space-inline, 8px);
+  width: 100%;
   padding: var(--app-space-group, 8px) var(--app-space-block, 12px);
   border: 1px solid var(--app-border-soft, #f2f3f5);
   border-radius: var(--app-radius-md, 8px);
-  background: var(--app-panel-soft, #f7f8fa);
+  background: var(--app-panel, #fff);
   color: var(--app-text, #1d2129);
+  font: inherit;
   font-size: var(--app-font-body, 13px);
   text-align: left;
   cursor: pointer;
 }
 
 @media (hover: hover) {
-.activityRow:hover {
-  background: var(--app-hover, #f2f3f5);
-}
+  .briefingItem:hover {
+    background: var(--app-hover, #f2f3f5);
+  }
 }
 
-
-.activityText {
+.briefingItemTitle {
+  grid-area: title;
   overflow-wrap: anywhere;
+}
+
+.briefingItemApp {
+  grid-area: app;
+  color: var(--app-text-muted, #86909c);
+  font-size: var(--app-font-meta, 12px);
+  white-space: nowrap;
+}
+
+.briefingItemReason {
+  grid-area: reason;
+  color: var(--app-text-muted, #86909c);
+  font-size: var(--app-font-meta, 12px);
+  overflow-wrap: anywhere;
+}
+
+.briefingAttentionItem {
+  display: flex;
+  flex-direction: column;
+  gap: var(--app-space-hairline, 2px);
+  padding: var(--app-space-group, 8px) var(--app-space-block, 12px);
+  border-radius: var(--app-radius-md, 8px);
+  background: var(--app-panel-soft, #f7f8fa);
+  color: var(--app-text-2, #4e5969);
+  font-size: var(--app-font-body, 13px);
+}
+
+.briefingNote {
+  margin: 0;
+  color: var(--app-text, #1d2129);
+  font-size: var(--app-font-body, 13px);
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.briefingTextHint {
+  margin: 0;
+  color: var(--app-text-muted, #86909c);
+  font-size: var(--app-font-meta, 12px);
+}
+
+.briefingStale {
+  margin: 0;
+  color: var(--app-warning, #d25f00);
+  font-size: var(--app-font-meta, 12px);
+}
+
+.briefingSources {
+  margin: 0;
+  color: var(--app-text-muted, #86909c);
+  font-size: var(--app-font-meta, 12px);
+}
+
+/* ── changes ──────────────────────────────────────────────────────────────── */
+
+.changes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--app-space-block, 12px);
+  padding: var(--app-space-section, 16px);
+  border: 1px solid var(--app-border, #e5e6eb);
+  border-radius: var(--app-radius-lg, 12px);
+  background: var(--app-panel, #fff);
+}
+
+.sectionHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--app-space-group, 8px);
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--app-space-tight, 4px);
+  margin-inline-start: auto;
+}
+
+.filter {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--app-space-tight, 4px);
+  min-height: 28px;
+  padding-inline: var(--app-space-group, 8px);
+}
+
+.filter[aria-pressed='true'] {
+  border-color: var(--app-accent, #4d6bfe);
+  background: var(--app-panel-soft, #f7f8fa);
+  color: var(--app-accent, #4d6bfe);
+}
+
+.filterCount {
+  color: var(--app-text-muted, #86909c);
+  font-size: var(--app-font-meta, 12px);
+}
+
+.clearButton {
+  margin-inline-start: auto;
+}
+
+.inlineError {
+  margin: 0;
+  color: var(--app-danger, #f53f3f);
+  font-size: var(--app-font-meta, 12px);
+}
+
+.changeList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--app-space-tight, 4px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.changeRow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--app-space-inline, 8px);
+  width: 100%;
+  padding: var(--app-space-group, 8px) var(--app-space-block, 12px);
+  border: 1px solid var(--app-border-soft, #f2f3f5);
+  border-radius: var(--app-radius-md, 8px);
+  background: var(--app-panel-soft, #f7f8fa);
+  color: var(--app-text, #1d2129);
+  font: inherit;
+  font-size: var(--app-font-body, 13px);
+  text-align: left;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .changeRow:hover {
+    background: var(--app-hover, #f2f3f5);
+  }
+}
+
+.changeBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--app-space-hairline, 2px);
+  min-width: 0;
+}
+
+.changeLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--app-space-tight, 4px);
+  overflow-wrap: anywhere;
+}
+
+.changeApp {
+  color: var(--app-text-muted, #86909c);
+  font-size: var(--app-font-meta, 12px);
+  white-space: nowrap;
+}
+
+.changeVerb {
+  color: var(--app-text-muted, #86909c);
+  font-size: var(--app-font-meta, 12px);
+  white-space: nowrap;
+}
+
+.changeTitle {
+  color: var(--app-text, #1d2129);
+}
+
+.changeMeta {
+  color: var(--app-text-muted, #86909c);
+  font-size: var(--app-font-meta, 12px);
+  overflow-wrap: anywhere;
+}
+
+.changeFoot {
+  margin: 0;
+  color: var(--app-text-muted, #86909c);
+  font-size: var(--app-font-meta, 12px);
 }
 
 .muted {
@@ -130,26 +506,47 @@
   font-size: var(--app-font-meta, 12px);
 }
 
-.grid {
+/* ── side rail ────────────────────────────────────────────────────────────── */
+
+.weekly {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--app-space-inline, 8px);
+  padding: var(--app-space-section, 16px);
+  border: 1px solid var(--app-border, #e5e6eb);
+  border-radius: var(--app-radius-lg, 12px);
+  background: var(--app-panel, #fff);
+}
+
+.weeklyTitle {
+  grid-column: 1 / -1;
+  margin: 0 0 2px;
+  color: var(--app-text-muted, #86909c);
+  font-size: var(--app-font-meta, 12px);
+  font-weight: 600;
+}
+
+.weeklyStat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--app-space-hairline, 2px);
+}
+
+.weeklyValue {
+  color: var(--app-text, #1d2129);
+  font-size: var(--app-font-title, 18px);
+  font-weight: 600;
+}
+
+.weeklyLabel {
+  color: var(--app-text-muted, #86909c);
+  font-size: var(--app-font-meta, 12px);
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
   gap: var(--app-space-section, 16px);
-}
-
-@container (max-width: 1040px) {
-  .grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@container not (width <= 1040px) {
-  .grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
-.activity[data-empty='true'] {
-  padding-block: var(--app-space-tight);
 }
 
 .card {
@@ -193,12 +590,7 @@
   .item:hover {
     background: var(--app-hover, #f2f3f5);
   }
-
-  .cardOpen:hover {
-    background: var(--app-hover, #f2f3f5);
-  }
 }
-
 
 .cardTitle {
   color: var(--app-text-2, #4e5969);
@@ -214,123 +606,45 @@
 
 .counts {
   color: var(--app-text, #1d2129);
-  font-size: var(--app-font-title, 18px);
-  font-weight: 600;
-  overflow-wrap: anywhere;
+  font-size: var(--app-font-body, 13px);
 }
 
-/* The overdue count rides in the primary count line: it is the card's most
-   urgent fact and must not be a low-contrast footnote. */
 .overdue {
-  color: var(--app-danger, #cb2634);
-  font-weight: 600;
+  color: var(--app-danger, #f53f3f);
+  font-size: var(--app-font-meta, 12px);
+}
+
+.secondary {
+  color: var(--app-text-muted, #86909c);
+  font-size: var(--app-font-meta, 12px);
 }
 
 .cardFailure {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--app-space-inline, 6px);
-  color: var(--app-text-2, #4e5969);
+  align-items: center;
+  gap: var(--app-space-tight, 4px);
+  color: var(--app-text-muted, #86909c);
   font-size: var(--app-font-meta, 12px);
 }
 
 .cardFailureReason {
-  overflow-wrap: anywhere;
+  color: var(--app-danger, #f53f3f);
 }
 
-.secondary {
-  color: var(--app-text-muted, #86909c);
-  font-size: var(--app-font-caption, 11px);
-}
-
-.items {
-  display: flex;
-  flex-direction: column;
-  gap: var(--app-space-tight, 4px);
-  margin-top: var(--app-space-tight, 4px);
-}
-
-/* The card-wide entry: the 20px header alone was not a usable target, so a
-   foot button opens the application and the preview rows stay their own
-   targets above it. */
-.cardFoot {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: auto;
-  padding-top: var(--app-space-group, 8px);
-  border-top: 1px solid var(--app-border-soft, #f2f3f5);
-}
-
-.cardOpen {
-  display: inline-flex;
-  align-items: center;
-  min-height: 32px;
-  padding: 0 var(--app-space-inline, 8px);
-  border: 0;
-  border-radius: var(--app-radius-sm, 6px);
-  background: transparent;
-  color: var(--dsw-alias-link, #3b82f6);
-  font: inherit;
-  font-size: var(--app-font-meta, 12px);
-  cursor: pointer;
-}
-
-.item {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--app-space-inline, 8px);
-  width: 100%;
-  padding: 0;
-  border: 0;
-  background: transparent;
+.cardHint {
   color: var(--app-text-2, #4e5969);
-  font: inherit;
-  font-size: var(--app-font-meta, 12px);
-  text-align: left;
-  cursor: pointer;
-}
-
-.itemTitle {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.itemMeta {
-  flex: 0 0 auto;
-  color: var(--app-text-muted, #86909c);
-  font-size: var(--app-font-caption, 11px);
-}
-
-@container (max-width: 720px) {
-  .item { min-height: var(--app-row-touch, 44px); padding: var(--app-space-inline, 6px) 0; }
-  .cardOpen { min-height: var(--app-row-touch, 44px); }
-  .refreshButton { min-height: var(--app-row-touch, 44px); }
-}
-
-.activityState {
-  display: flex;
-  flex-direction: column;
-  gap: var(--app-space-tight, 4px);
-  color: var(--app-text-2, #4e5969);
-  font-size: var(--app-font-meta, 12px);
 }
 
 .retry {
-  align-self: flex-start;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--dsw-alias-link, #3b82f6);
-  font: inherit;
-  cursor: pointer;
+  min-height: 24px;
+  padding-inline: var(--app-space-group, 8px);
+  font-size: var(--app-font-meta, 12px);
 }
 
 .diagnostic {
   color: var(--app-text-muted, #86909c);
-  font-size: var(--app-font-caption, 11px);
+  font-size: var(--app-font-meta, 12px);
 }
 
 .diagnostic summary {
@@ -339,29 +653,84 @@
 
 .diagnostic code {
   display: block;
+  margin-block: 2px;
   overflow-wrap: anywhere;
 }
 
 .diagnostic p {
-  margin: var(--app-space-tight, 4px) 0 0;
+  margin: 0;
   overflow-wrap: anywhere;
 }
 
-
-/* One visible keyboard ring for the page's native controls (the platform
-   primitives carry their own). */
-.page :is(button, a, input, select, textarea, [role='button']):focus-visible {
-  outline: 2px solid var(--dsw-alias-state-business-primary);
-  outline-offset: 1px;
+.items {
+  display: flex;
+  flex-direction: column;
+  gap: var(--app-space-tight, 4px);
+  margin-block-start: var(--app-space-tight, 4px);
 }
 
+.item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--app-space-inline, 8px);
+  width: 100%;
+  padding: var(--app-space-tight, 4px) var(--app-space-group, 8px);
+  border: 1px solid transparent;
+  border-radius: var(--app-radius-sm, 6px);
+  background: transparent;
+  color: var(--app-text, #1d2129);
+  font: inherit;
+  font-size: var(--app-font-body, 13px);
+  text-align: left;
+  cursor: pointer;
+}
 
-.overviewFailure {
+.itemTitle {
+  overflow-wrap: anywhere;
+}
+
+.itemMeta {
+  color: var(--app-text-muted, #86909c);
+  font-size: var(--app-font-meta, 12px);
+  white-space: nowrap;
+}
+
+.cardFoot {
+  margin-block-start: auto;
+  padding-block-start: var(--app-space-tight, 4px);
+}
+
+.cardOpen {
+  min-height: 28px;
+  padding-inline: var(--app-space-group, 8px);
+}
+
+.pageFailure {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--app-space-inline, 6px);
-  padding: var(--app-space-tight) 0;
-  color: var(--dsw-alias-state-error-primary);
-  font-size: var(--app-font-meta, 12px);
+  align-items: center;
+  gap: var(--app-space-inline, 8px);
+  padding: var(--app-space-section, 16px);
+  border: 1px solid var(--app-border, #e5e6eb);
+  border-radius: var(--app-radius-lg, 12px);
+  background: var(--app-panel, #fff);
+  color: var(--app-danger, #f53f3f);
+  font-size: var(--app-font-body, 13px);
+}
+
+/* On narrow screens the filter row can push the clear action away; keep the
+   controls readable without forced horizontal scrolling. */
+@container (max-width: 720px) {
+  .filters {
+    margin-inline-start: 0;
+  }
+
+  .clearButton {
+    margin-inline-start: 0;
+  }
+
+  .cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

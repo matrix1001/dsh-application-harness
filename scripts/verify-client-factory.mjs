@@ -1,12 +1,15 @@
 /**
  * Client factory evaluation gate: evaluate every committed client bundle
  * (`lib/client.js`) in a node:vm sandbox and assert the loader handoff it
- * makes is exactly one valid `__ModuleLoader__.load({ id, factory })`
+ * makes is exactly one valid `__ModuleLoader__.load({ id, factory, meta })`
  * registration with the package's own id. The factory is then executed
  * against a recording `require` so every external specifier it asks for is
  * answered by the loader module table (platform seeds + the package's
  * declared `dsh.client.external` edges, exact specifiers) — a specifier the
- * table cannot answer is a guaranteed browser-time throw.
+ * table cannot answer is a guaranteed browser-time throw. The deferred
+ * `meta()` producer is evaluated too: its `stylesheets` map must expose a
+ * package-relative path with a text producer for every stylesheet the bundle
+ * carries (the platform DocumentStyles installs and removes them).
  *
  * Why: the build-time purity gate enforces these rules at bundle time, but
  * the classes of defect that broke live instances (double registration, a
@@ -160,10 +163,46 @@ function checkBundle(pkgName, source, seamList) {
     problems.push(`expected exactly 1 __ModuleLoader__.load call, got ${registrations.length}`)
     return problems
   }
-  const [{ id, factory }] = registrations
+  const [{ id, factory, meta }] = registrations
   if (id !== pkgName) problems.push(`registration id ${JSON.stringify(id)} != package name ${JSON.stringify(pkgName)}`)
   if (typeof factory !== 'function') problems.push('factory is not a function')
   if (problems.length > 0) return problems
+
+  // The deferred metadata producer: the platform renderer calls it per module
+  // record to install the bundle's own stylesheets, so its shape is a runtime
+  // contract, not a build detail.
+  if (typeof meta !== 'function') {
+    problems.push('meta is not a function (a client bundle must expose the platform stylesheet metadata)')
+  } else {
+    let metadata
+    try {
+      metadata = meta()
+    } catch (error) {
+      problems.push(`meta() failed: ${String(error?.message ?? error)}`)
+    }
+    if (metadata !== undefined) {
+      const stylesheets = metadata?.stylesheets
+      if (typeof stylesheets !== 'object' || stylesheets === null || Array.isArray(stylesheets)) {
+        problems.push('meta().stylesheets is not an object')
+      } else {
+        for (const [path, descriptor] of Object.entries(stylesheets)) {
+          if (typeof path !== 'string' || path === '' || path.startsWith('/') || path.includes('\\')) {
+            problems.push(`stylesheet path ${JSON.stringify(path)} is not a package-relative path`)
+          }
+          if (typeof descriptor?.text !== 'function') {
+            problems.push(`stylesheet ${JSON.stringify(path)} has no text() producer`)
+            continue
+          }
+          try {
+            const css = descriptor.text({ asset: reference => reference })
+            if (typeof css !== 'string' || css.trim() === '') problems.push(`stylesheet ${JSON.stringify(path)} produced no CSS`)
+          } catch (error) {
+            problems.push(`stylesheet ${JSON.stringify(path)} text() failed: ${String(error?.message ?? error)}`)
+          }
+        }
+      }
+    }
+  }
 
   // Execute the factory against the recording require to check every
   // external specifier is answerable by the loader module table.
@@ -199,6 +238,9 @@ function runNegativeSelfTests() {
     ['top-level TDZ', `window.__ModuleLoader__.load({ id: 'x', factory: () => {} }); let a = b; let b`, /evaluation failed|Cannot access/],
     ['eval throw', `throw new Error('boom')`, /boom/],
     ['unanswerable require', `window.__ModuleLoader__.load({ id: 'x', factory: (require) => require('@matrix1001/dsh-application-harness-nope') })`, /unanswerable|unanswered/],
+    ['missing meta', `window.__ModuleLoader__.load({ id: 'x', factory: () => {} })`, /meta is not a function/],
+    ['meta without stylesheets', `window.__ModuleLoader__.load({ id: 'x', factory: () => {}, meta: () => ({}) })`, /stylesheets/],
+    ['stylesheet without producer', `window.__ModuleLoader__.load({ id: 'x', factory: () => {}, meta: () => ({ stylesheets: { 'src/x.css': {} } }) })`, /text\(\) producer/],
   ]
   for (const [label, source, pattern] of cases) {
     const problems = checkBundle('x', source, [])

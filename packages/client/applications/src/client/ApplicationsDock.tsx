@@ -11,12 +11,14 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  IconChevronDownOutlineRegular, IconChevronLeftOutlineRegular, IconChevronRightOutlineRegular, IconCodeOutlineRegular,
-  IconNewChatOutlineRegular, IconPanelLeftOutlineRegular, IconPlusOutlineRegular, IconRightUpOutlineRegular,
+  IconChevronDownOutlineRegular, IconChevronLeftOutlineRegular, IconChevronRightOutlineRegular,
+  IconPanelLeftOutlineRegular, IconPlusOutlineRegular, IconRightUpOutlineRegular,
   Menu, Tooltip, type MenuEntry,
 } from '@matrix1001/dsh-application-harness-client-chrome'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import css from './ApplicationsArea.module.css'
+import type { AreaNotice } from './notices.ts'
+import { StatusControl } from './StatusControl.tsx'
 
 /** The status dot one Session tab shows. */
 export interface DockTabStatus {
@@ -30,6 +32,8 @@ export interface DockTabView {
   readonly kind: 'app-conversation' | 'development' | 'normal'
   readonly title: string
   readonly appName?: string
+  /** Extra identity for the tab's tooltip (a development Session's source path). */
+  readonly hint?: string
   readonly status?: DockTabStatus
 }
 
@@ -43,7 +47,6 @@ export interface ApplicationsDockHeaderProps {
   readonly openableTabs: readonly DockTabView[]
   readonly onOpenTab: (id: string) => void
   readonly otherOpen: boolean
-  readonly normalChoices: readonly { readonly sessionId: string; readonly title?: string }[]
   readonly onSelect: (id: string) => void
   readonly onClose: (id: string) => void
   readonly onCloseOthers: (keepId: string) => void
@@ -52,18 +55,40 @@ export interface ApplicationsDockHeaderProps {
   readonly onCollapse: () => void
   readonly onNewConversation: () => void
   readonly onNewDevelopment: () => void
-  readonly onOpenNormal: (sessionId: string) => void
   readonly onOpenInSession: (id: string) => void
   readonly narrow: boolean
   readonly onBack: () => void
+  /** The shell notices the app header's status control also reports. */
+  readonly notices?: readonly AreaNotice[]
   readonly t: TranslateNS<'applications'>
+}
+
+/** The application-area conversation glyph: a chat bubble holding an app grid. */
+function ConversationGlyph(): ReactNode {
+  return (
+    <svg width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M2.2 3.6c0-.8.6-1.4 1.4-1.4h8.8c.8 0 1.4.6 1.4 1.4v6.1c0 .8-.6 1.4-1.4 1.4H7.1L4.4 13.4v-2.3H3.6c-.8 0-1.4-.6-1.4-1.4V3.6Z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+      <rect x="4.6" y="4.2" width="2.1" height="2.1" rx=".5" stroke="currentColor" strokeWidth="1" />
+      <rect x="9.3" y="4.2" width="2.1" height="2.1" rx=".5" stroke="currentColor" strokeWidth="1" />
+      <rect x="4.6" y="7.4" width="2.1" height="2.1" rx=".5" stroke="currentColor" strokeWidth="1" />
+      <rect x="9.3" y="7.4" width="2.1" height="2.1" rx=".5" stroke="currentColor" strokeWidth="1" />
+    </svg>
+  )
+}
+
+/** The development glyph: a chat bubble holding a code bracket. */
+function DevelopmentGlyph(): ReactNode {
+  return (
+    <svg width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M2.2 3.6c0-.8.6-1.4 1.4-1.4h8.8c.8 0 1.4.6 1.4 1.4v6.1c0 .8-.6 1.4-1.4 1.4H7.1L4.4 13.4v-2.3H3.6c-.8 0-1.4-.6-1.4-1.4V3.6Z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+      <path d="M6.6 5.2 4.9 7l1.7 1.8M9.4 5.2 11.1 7l-1.7 1.8" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
 }
 
 /** The icon marking a Session kind. */
 function TabIcon({ kind }: { readonly kind: DockTabView['kind'] }): ReactNode {
-  return kind === 'development'
-    ? <IconCodeOutlineRegular size={14} />
-    : <IconNewChatOutlineRegular size={14} />
+  return kind === 'development' ? <DevelopmentGlyph /> : <ConversationGlyph />
 }
 
 /**
@@ -73,9 +98,9 @@ function TabIcon({ kind }: { readonly kind: DockTabView['kind'] }): ReactNode {
  */
 export function ApplicationsDockHeader(props: ApplicationsDockHeaderProps): ReactNode {
   const {
-    tabs, otherTabs, activeId, openableTabs, onOpenTab, otherOpen, normalChoices,
+    tabs, otherTabs, activeId, openableTabs, onOpenTab, otherOpen,
     onSelect, onClose, onCloseOthers, onCloseRight, onToggleOther, onCollapse,
-    onNewConversation, onNewDevelopment, onOpenNormal, onOpenInSession, narrow, onBack, t,
+    onNewConversation, onNewDevelopment, onOpenInSession, narrow, onBack, notices = [], t,
   } = props
   const [newOpen, setNewOpen] = useState(false)
   const tabRefs = useRef(new Map<string, HTMLButtonElement>())
@@ -103,11 +128,6 @@ export function ApplicationsDockHeader(props: ApplicationsDockHeaderProps): Reac
     { id: 'new-dev', label: t('dock.newDevelopment') },
     ...(openableTabs.length === 0 ? [] : [{ type: 'separator' as const, id: 'sep-open' }]),
     ...openableTabs.map(tab => ({ id: `open:${tab.id}`, label: `${t('dock.openSession')}: ${tab.title}` })),
-    ...(normalChoices.length === 0 ? [] : [{ type: 'separator' as const, id: 'sep' }]),
-    ...normalChoices.map(choice => ({
-      id: `normal:${choice.sessionId}`,
-      label: choice.title ?? t('dock.normalSession'),
-    })),
   ]
 
   return (
@@ -147,7 +167,7 @@ export function ApplicationsDockHeader(props: ApplicationsDockHeaderProps): Reac
                 data-active={active ? 'true' : undefined}
                 aria-selected={active}
                 tabIndex={active ? 0 : -1}
-                title={[tab.appName, tab.title].filter(Boolean).join(' · ')}
+                title={[tab.appName, tab.title, tab.hint].filter(Boolean).join(' · ')}
                 ref={(node) => { if (node === null) tabRefs.current.delete(tab.id); else tabRefs.current.set(tab.id, node) }}
                 onClick={() => { onSelect(tab.id) }}
                 onKeyDown={(event) => {
@@ -210,7 +230,7 @@ export function ApplicationsDockHeader(props: ApplicationsDockHeaderProps): Reac
                     data-app-dock-tab={tab.id}
                     data-kind={tab.kind}
                     aria-selected={tab.id === activeId}
-                    title={[tab.appName, tab.title].filter(Boolean).join(' · ')}
+                    title={[tab.appName, tab.title, tab.hint].filter(Boolean).join(' · ')}
                     onClick={() => { onSelect(tab.id) }}
                   >
                     <TabIcon kind={tab.kind} />
@@ -248,7 +268,6 @@ export function ApplicationsDockHeader(props: ApplicationsDockHeaderProps): Reac
             if (id === 'new-app') { onNewConversation(); return }
             if (id === 'new-dev') { onNewDevelopment(); return }
             if (id.startsWith('open:')) { onOpenTab(id.slice('open:'.length)); return }
-            if (id.startsWith('normal:')) onOpenNormal(id.slice('normal:'.length))
           }}
           onClose={() => { setNewOpen(false) }}
           align="end"
@@ -282,6 +301,11 @@ export function ApplicationsDockHeader(props: ApplicationsDockHeaderProps): Reac
         </>
       )}
       <div className={css.dockControls}>
+        {narrow && (
+          <div className={css.dockStatusSlot} data-app-dock-status>
+            <StatusControl notices={notices} panelId="dock-status-panel" t={t} />
+          </div>
+        )}
         <Tooltip label={t('dock.openInSession')} delayMs={500}>
           <button
             type="button"

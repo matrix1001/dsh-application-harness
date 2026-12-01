@@ -231,7 +231,7 @@ export function appRosterProblems({ appRows, declaredApps, retired = [] }) {
  * `workspace:*` turns into a registry range the row is unmountable — the one
  * direction nothing else covered (arch-review 2026-09-19; the DA2 finding: the
  * `app-health` row was mounted while `@matrix1001/dsh-application-harness-health` sat in
- * neither `peerDependencies` nor `devDependencies`). The reverse direction is
+ * neither `dependencies` nor `devDependencies`). The reverse direction is
  * "a child nothing mounts and no other child requires".
  *
  * Scope: the rows the bundle manifest owns — the machinery rows and the client
@@ -240,7 +240,7 @@ export function appRosterProblems({ appRows, declaredApps, retired = [] }) {
  * set has exactly one declaration and one comparison). Platform rows
  * (`@deepseek-ai/dsh-*`) and a row naming the bundle itself are outside a rule
  * about harness children.
- * @param {{ rows: Array<{ id: string, name: string }>, children: string[], self: string, childPrefix: string, referenced: string[] }} sets - the mounted rows (machinery + client), the bundle's child peers, the bundle's own package name, the harness package-name prefix, and the children some other child declares as a peer.
+ * @param {{ rows: Array<{ id: string, name: string }>, children: string[], self: string, childPrefix: string, referenced: string[] }} sets - the mounted rows (machinery + client), the bundle's child packages (its `dependencies`), the bundle's own package name, the harness package-name prefix, and the children some other child declares as a peer.
  * @returns {string[]} one problem per drift (empty = in sync).
  */
 export function childRowProblems({ rows, children, self, childPrefix, referenced }) {
@@ -249,7 +249,7 @@ export function childRowProblems({ rows, children, self, childPrefix, referenced
   for (const row of rows) {
     const pkg = basePackageOf(row.name)
     if (pkg === self || !pkg.startsWith(childPrefix) || childSet.has(pkg)) continue
-    problems.push(`bundle patch row ${row.id} (${row.name}) is not declared among the bundle's children (add "${pkg}" to its peerDependencies)`)
+    problems.push(`bundle patch row ${row.id} (${row.name}) is not declared among the bundle's children (add "${pkg}" to its dependencies)`)
   }
   const referencedSet = new Set(referenced)
   for (const child of children) {

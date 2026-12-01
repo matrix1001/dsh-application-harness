@@ -16,6 +16,9 @@ import type { RefObject } from 'react'
 /** The focusable candidates inside a dialog panel. */
 const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
 
+/** Open dialogs in mount order; only the newest owns Escape and the Tab ring. */
+const MODAL_STACK: object[] = []
+
 /**
  * The focusable controls a dialog actually manages, in document order:
  * disabled ones, `aria-hidden` ones, and anything inside a `[hidden]` subtree
@@ -58,6 +61,8 @@ export function useModalFocus(
 
   useEffect(() => {
     if (!open) return
+    const token = {}
+    MODAL_STACK.push(token)
     restoreFocusRef.current = document.activeElement as HTMLElement | null
     const panel = panelRef.current
     // A form dialog starts in its first field; a custom target outside the panel
@@ -67,6 +72,7 @@ export function useModalFocus(
     else panel?.focus()
 
     const onKey = (event: KeyboardEvent): void => {
+      if (MODAL_STACK.at(-1) !== token) return
       if (event.key === 'Escape') {
         requestCloseRef.current()
         return
@@ -99,6 +105,8 @@ export function useModalFocus(
     document.addEventListener('keydown', onKey)
     return () => {
       document.removeEventListener('keydown', onKey)
+      const index = MODAL_STACK.indexOf(token)
+      if (index !== -1) MODAL_STACK.splice(index, 1)
       // Restore focus to the trigger — but only while it is still in the
       // document: closing a dialog whose opener has been unmounted must not
       // leave focus on a detached node.

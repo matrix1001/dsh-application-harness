@@ -20,6 +20,9 @@ import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 export const ROOT = resolve(HERE, '..', '..')
+// The browser assertions use the product's Chinese labels; pin the context
+// locale so a CI runner's English default cannot decide whether they pass.
+export const BROWSER_LOCALE = 'zh-CN'
 const WORK = join(ROOT, 'tmp', 'browser')
 const PROFILE = 'browser-e2e'
 const PORT = Number(process.env.BROWSER_PORT ?? 3321)

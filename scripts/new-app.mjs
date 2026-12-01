@@ -35,7 +35,7 @@
  * add `tests/${app}.spec.ts` + per-file 100% coverage.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readDeclaredLine } from './platform-line.mjs'
@@ -84,6 +84,27 @@ const ENGINE_RANGE = bundle?.engines?.dsh ?? PLATFORM_LINE
 // style range never resolves to the alpha prerelease the workspace uses.
 const CORDIS_PIN = rootCordisPin(ROOT)
 const version = valueOf('--version') ?? bundle?.version ?? '0.1.0'
+
+// Refuse an occupied application directory BEFORE writing anything: every write
+// below is unconditional, so a second run over a scaffold the author has edited
+// would silently discard those edits. An EMPTY `apps/<app>` is still allowed
+// (there is nothing to lose); a file sitting at that path counts as occupied.
+const appDir = join(ROOT, 'apps', app)
+const appDirOccupied = (() => {
+  if (!existsSync(appDir)) return false
+  try {
+    return readdirSync(appDir).length > 0
+  } catch {
+    return true // exists but is not a readable directory
+  }
+})()
+if (appDirOccupied) {
+  console.error(`new-app: "apps/${app}" already exists and is not empty — refusing to overwrite it.`)
+  console.error('  Nothing was written. Delete it or rename it first, then run the command again:')
+  console.error(`    rm -rf apps/${app}`)
+  console.error(`    mv apps/${app} apps/${app}.bak`)
+  process.exit(2)
+}
 
 const write = (path, body) => {
   mkdirSync(dirname(path), { recursive: true })
@@ -281,10 +302,10 @@ if (!noView) {
       '@deepseek-ai/cordis': CORDIS_PIN,
       '@deepseek-ai/dsh-client-locale': PLATFORM_LINE,
       '@deepseek-ai/dsh-client-ui-slots': PLATFORM_LINE,
-      '@types/react': '~18.3.1',
-      '@types/react-dom': '~18.3.1',
-      'react': '^18.2.0',
-      'react-dom': '^18.2.0',
+      '@types/react': '~19.3',
+      '@types/react-dom': '~19.3',
+      'react': '^19.3.1',
+      'react-dom': '^19.3.1',
     },
   }, null, 2) + '\n')
   write(join(view, 'tsconfig.json'), JSON.stringify({
@@ -338,7 +359,7 @@ export type ${pascal(app)}Key = keyof typeof zh
 `)
   write(join(view, `src/client/${pascal(app)}View.tsx`), `import { useCallback, useState, useSyncExternalStore } from 'react'
 import type { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ApplicationViewProps } from '@matrix1001/dsh-application-harness-client-applications/client'
 import { NS } from './locales.ts'
 
@@ -428,7 +449,7 @@ import type { ApplicationView } from '@matrix1001/dsh-application-harness-client
 // Type-only: pulls the locale plugin's Context merge (ctx.locale).
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** ${pascal(app)} page copy. */
     '${app}': ${pascal(app)}Key
@@ -497,11 +518,22 @@ export default clientBundle('@matrix1001/dsh-application-harness-${app}-view', [
 }
 
 console.log('\n接下来：')
-console.log(`  1. 实现 apps/${app}/host/src/app.ts 并补齐业务测试${noView ? '' : '和视图测试'}；覆盖率要求见 vitest.config.ts。`)
-console.log(`  2. 在 packages/bundle/app-harness/deployment.yml 的 applications 声明 ${app}${noView ? '' : `，并把 @matrix1001/dsh-application-harness-${app}-view 加入 client.packages`}。`)
-if (!noView) {
-  console.log(`  3. 在 scripts/inject-contract.json 的 inject 中加入 "@matrix1001/dsh-application-harness-${app}-view": []。`)
-}
+// The bundle is the single install entry: the generated `dsh.appRow` becomes a
+// patch row mounting the host package (and, with a view, the client row), so
+// both names must also sit in the bundle manifest's `dependencies` — the row is
+// generated, the manifest is not. Without it the first `verify-build-role` run
+// rejects the tree with "bundle patch row … is not declared among the bundle's
+// children". `verify-build-role` is therefore a step of its own, not a footnote.
+const hostName = `@matrix1001/dsh-application-harness-${app}`
+const viewName = `${hostName}-view`
+const steps = [
+  `实现 apps/${app}/host/src/app.ts 并补齐业务测试${noView ? '' : '和视图测试'}；覆盖率要求见 vitest.config.ts。`,
+  `在 packages/bundle/app-harness/package.json 的 dependencies 中加入 "${hostName}": "workspace:*"${noView ? '' : ` 和 "${viewName}": "workspace:*"`}（子包只放 dependencies，不放 peerDependencies）。`,
+  `在 packages/bundle/app-harness/deployment.yml 的 applications 声明 ${app}${noView ? '' : `，并把 ${viewName} 加入 client.packages`}。`,
+  ...(noView ? [] : [`在 scripts/inject-contract.json 的 inject 中加入 "${viewName}": []。`]),
+  '运行 node scripts/verify-build-role.mjs：bundle dependencies、deployment.yml 声明与 generate-bundle-patch 生成的行三者对齐后它才通过。',
+]
+for (const [index, step] of steps.entries()) console.log(`  ${index + 1}. ${step}`)
 console.log('  完整步骤见 docs/APPLICATION_DEVELOPMENT.md：补齐数据声明、读写语义、分层清单与测试，再生成、构建、检查和刷新 profile。')
 console.log('  node scripts/deps.mjs → node scripts/generate-bundle-patch.mjs → pnpm run build')
 console.log('  检查通过后：pnpm run setup --no-build，再 pnpm start。')

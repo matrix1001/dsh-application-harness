@@ -57,7 +57,6 @@
      A row's height is its vertical padding plus the inherited 1.5 line box, so
      these are padding tokens, not fixed heights. */
   --app-pad-standard: 8px;
-  --app-row-standard: 36px;
   --app-row-touch: 44px;
 
   /* ── controls and shape ─────────────────────────────────────────────────── */
@@ -96,7 +95,6 @@
   --app-warn: var(--dsw-alias-state-warn-primary);
   --app-warning: var(--dsw-alias-state-warn-primary);
   --app-warning-text: var(--dsw-alias-state-warn-label);
-  --app-warning-border: var(--dsw-alias-state-warn-primary);
   --app-warning-soft: var(--dsw-alias-state-warn-tertiary);
   --app-shadow: 0 4px 16px rgb(0 0 0 / 8%);
   --app-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -120,8 +118,9 @@
   --app-tab-row-height: 44px;
 }
 
-/* The shell narrows its own page insets at the same breakpoint; keep the two
- * in sync so a page that pulls itself to the surface edge cannot overshoot. */
+/* The shell owns the page insets and, for a `fill` page, negates them itself so
+ * the workbench spans the surface. An application must not compensate with its
+ * own negative margins: the shell's insets are the only source. */
 @media (max-width: 720px) {
   :root {
     --app-page-inline: 16px;
@@ -158,7 +157,6 @@ body {
   --app-warn: var(--dsw-alias-state-warn-primary);
   --app-warning: var(--dsw-alias-state-warn-primary);
   --app-warning-text: var(--dsw-alias-state-warn-label);
-  --app-warning-border: var(--dsw-alias-state-warn-primary);
   --app-warning-soft: var(--dsw-alias-state-warn-tertiary);
   --app-shadow: 0 4px 16px rgb(0 0 0 / 8%);
   --app-radius-sm: 6px;

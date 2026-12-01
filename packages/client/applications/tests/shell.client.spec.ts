@@ -55,6 +55,7 @@ function confirmation(id: string): PendingConfirmation {
     caller: { kind: 'ai', sessionId: 'session-1' },
     capability: 'workbook#delete',
     reason: 'the agent wants to delete a task',
+    interaction: { kind: 'page', clientId: 'peer-1', pageId: 'page-1' },
     at: '2026-01-01T00:00:02.000Z',
   }
 }
@@ -474,7 +475,7 @@ describe('applications shell: calls', () => {
     remote.call.mockResolvedValue(ok<CallOutcome>({ callId: 'runtime-7', status: 'success', result: 42 }))
     const outcome = await shell.call('workbook', 'write', { text: 'hello' }, 'request-7')
     expect(outcome).toEqual({ callId: 'runtime-7', status: 'success', result: 42 })
-    expect(remote.call).toHaveBeenCalledWith('workbook', 'write', { text: 'hello' }, 'request-7')
+    expect(remote.call).toHaveBeenCalledWith('workbook', 'write', { text: 'hello' }, 'request-7', undefined)
     expect(shell.state.getSnapshot().outcomes.get('workbook')).toEqual(outcome)
     expect(shell.state.getSnapshot().runningCalls).toEqual([])
   })
@@ -546,7 +547,7 @@ describe('applications shell: calls', () => {
       callId: 'runtime-2', status: 'failed', error: { code: 'app.disk_full', message: 'no space left', }
     }))
     expect(await shell.call('workbook', 'write', {})).toMatchObject({ status: 'failed', error: { code: 'app.disk_full' } })
-    remote.call.mockResolvedValue(ok<CallOutcome>({ callId: 'runtime-3', status: 'cancelled' }))
+    remote.call.mockResolvedValue(ok<CallOutcome>({ callId: 'runtime-3', status: 'cancelled', error: { code: 'platform.cancelled', message: 'cancelled' } }))
     expect(await shell.call('workbook', 'write', {})).toMatchObject({ status: 'cancelled' })
   })
 
@@ -820,7 +821,7 @@ describe('applications shell: selection and view props', () => {
     const props = shell.viewProps('workbook')
     expect(props.running).toBe(false)
     await props.call('write', { text: 'hi' }, 'request-4')
-    expect(remote.call).toHaveBeenCalledWith('workbook', 'write', { text: 'hi' }, 'request-4')
+    expect(remote.call).toHaveBeenCalledWith('workbook', 'write', { text: 'hi' }, 'request-4', undefined)
     const listener = vi.fn()
     const off = props.onChanged(listener)
     shell.onChanged('workbook', vi.fn())

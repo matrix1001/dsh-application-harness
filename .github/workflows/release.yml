@@ -57,6 +57,11 @@ jobs:
       - name: Verify the tag names the bundle version
         run: node scripts/verify-release-tag.mjs "${{ github.ref_name }}"
 
+      - name: Read and verify the release notes from the tag
+        run: |
+          git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > release-notes.md
+          node scripts/verify-release-notes.mjs --version "${GITHUB_REF_NAME#v}" release-notes.md
+
       - name: Release check (npm line, no platform checkout)
         run: pnpm run release:check
 
@@ -69,7 +74,7 @@ jobs:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
 
       - name: Tarball install acceptance in an isolated profile
-        run: node scripts/test-plugin-local.mjs
+        run: node scripts/test-plugin-local.mjs --browser
 
       - name: Build the self-contained release asset
         run: |
@@ -80,7 +85,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
+          body_path: release-notes.md
+          generate_release_notes: false
           files: |
             dist/matrix1001-dsh-application-harness-*.tgz
             dist/matrix1001-dsh-application-harness-*.tgz.sha256
-          generate_release_notes: true

@@ -11,7 +11,7 @@
  * @module @matrix1001/dsh-application-harness-client-applications/client/navigation
  */
 
-import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
+import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { LeaveGuard, PageRecordRef, RouteIntent } from './contract.ts'
 
 /** One remembered page location. */

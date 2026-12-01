@@ -129,7 +129,6 @@
 .menuItem:disabled { opacity: .5; cursor: default; }
 .menuItemDanger { color: var(--app-danger); }
 .menuItemDanger:hover:not(:disabled) { background: var(--app-danger-soft); }
-.menuItemCurrent { color: var(--app-accent); }
 .menuItemIcon { flex: none; display: inline-flex; }
 .menuItemLabel { min-width: 0; flex: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menuSeparator { height: 1px; margin: 4px 2px; background: var(--app-border-soft); }

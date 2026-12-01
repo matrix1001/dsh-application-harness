@@ -51,7 +51,7 @@ export function failureKindOf(outcome: CallOutcome | undefined): FailureKind {
   if (outcome === undefined) return 'transport'
   if (outcome.status === 'success') return 'other'
   if (outcome.status === 'cancelled') return 'cancelled'
-  switch (outcome.error?.code) {
+  switch (outcome.error.code) {
     case NOT_APPROVED: return 'not-approved'
     case 'app.capability-undeclared': return 'undeclared'
     case 'platform.not-open-to-caller': return 'not-open'
@@ -74,8 +74,10 @@ export function failureKindOf(outcome: CallOutcome | undefined): FailureKind {
  */
 export function hasAppCode(outcome: CallOutcome | undefined, code: string): boolean {
   if (outcome === undefined || outcome.status === 'success' || outcome.status === 'cancelled') return false
-  const actual = outcome.error?.code
-  return actual === `app.${code}` || actual === code || actual === `platform.${code}`
+  const actual = outcome.error.code
+  // Only an application business failure; a platform refusal with the same
+  // suffix is a different fact and must not drive an application's UI branch.
+  return actual === `app.${code}`
 }
 
 /**
@@ -104,7 +106,7 @@ export function outcomeValue<T>(outcome: CallOutcome | undefined): T | undefined
 /** The host's diagnostic message for a failed/rejected/unknown call. */
 export function outcomeMessage(outcome: CallOutcome | undefined): string | undefined {
   if (outcome === undefined || outcome.status === 'success' || outcome.status === 'cancelled') return undefined
-  return outcome.error?.message
+  return outcome.error.message === '' ? undefined : outcome.error.message
 }
 
 /** The shared failure classification and its wire facts, in one read. */
@@ -112,9 +114,5 @@ export function outcomeFailure(outcome: CallOutcome | undefined): { readonly kin
   if (outcome === undefined || outcome.status === 'success' || outcome.status === 'cancelled') {
     return { kind: failureKindOf(outcome) }
   }
-  return {
-    kind: failureKindOf(outcome),
-    ...(outcome.error?.code === undefined ? {} : { code: outcome.error.code }),
-    ...(outcome.error?.message === undefined ? {} : { message: outcome.error.message }),
-  }
+  return { kind: failureKindOf(outcome), code: outcome.error.code, message: outcome.error.message }
 }

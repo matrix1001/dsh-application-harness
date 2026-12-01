@@ -48,6 +48,8 @@ export const MAX_REPORT_SUMMARY = 4_000
 export const MAX_REPORT_QUESTION = 2_000
 /** Largest accepted report `details` payload, in JSON characters. */
 export const MAX_REPORT_DETAILS_CHARS = 16 * 1024
+/** Ended records kept per application; a new terminated record evicts the oldest. */
+export const MAX_ENDED_DELEGATIONS_PER_APP = 200
 
 /** One execution report as the platform accepts it (untrusted model output). */
 export interface DelegationReportInput {
@@ -69,6 +71,14 @@ export interface DelegationStoreOptions {
    * recovery reports its applications too.
    */
   readonly onChange?: (appId: string) => void
+  /**
+   * Called when the live delegation bound to one Session appears or disappears,
+   * with the new liveness. The store awaits the result before the mutation's
+   * promise resolves, so a send cannot start its first turn before the report
+   * tool is visible. A `blocked` report keeps the delegation live and does not
+   * notify.
+   */
+  readonly onSessionChange?: (sessionId: string, live: boolean) => void | Promise<void>
   /** Report a non-fatal problem (a recovery write failure, ...). */
   readonly onProblem?: (problem: string) => void
 }
@@ -158,6 +168,7 @@ export class DelegationStore implements DelegationPort {
   private readonly path: string
   private readonly now: () => Date
   private readonly onChange: (appId: string) => void
+  private readonly onSessionChange: (sessionId: string, live: boolean) => void | Promise<void>
   private readonly onProblem: (problem: string) => void
   private records = new Map<string, DelegationInfo>()
   private readonly ready: Promise<void>
@@ -167,6 +178,7 @@ export class DelegationStore implements DelegationPort {
     this.path = options.path
     this.now = options.now ?? (() => new Date())
     this.onChange = options.onChange ?? (() => {})
+    this.onSessionChange = options.onSessionChange ?? (() => {})
     this.onProblem = options.onProblem ?? (() => {})
     this.ready = this.load()
     // The load error is rethrown to every caller through `whenReady`; keep the
@@ -409,9 +421,27 @@ export class DelegationStore implements DelegationPort {
   private async commit<T>(compute: (records: Map<string, DelegationInfo>) => Mutation<T>): Promise<T> {
     const mutation = compute(this.records)
     if (mutation.next !== this.records) {
+      pruneEnded(mutation.next)
+      // Which Sessions' live delegation changes is a property of the tables,
+      // not of the mutation kind: bind adds a live record, report/cancel end
+      // one, and a `blocked` report changes the status without changing
+      // liveness. Compare before publishing so a failed write notifies nobody.
+      const sessions = new Set<string>()
+      for (const record of [...this.records.values(), ...mutation.next.values()]) {
+        if (record.sessionId !== undefined) sessions.add(record.sessionId)
+      }
+      const liveBefore = new Map([...sessions].map((sessionId) => [sessionId, this.liveIn(this.records, sessionId) !== undefined]))
       await writeVersionedJson(this.path, DELEGATIONS_SCHEMA_VERSION, { delegations: [...mutation.next.values()] })
       this.records = mutation.next
       for (const appId of new Set(mutation.changed)) this.onChange(appId)
+      for (const [sessionId, before] of liveBefore) {
+        const after = this.liveIn(this.records, sessionId) !== undefined
+        // Await the visibility update: the send path starts the turn as soon
+        // as this mutation resolves, and that turn captures its tools
+        // synchronously. The callback is given the new liveness so it never
+        // reads this store (which would deadlock behind the current commit).
+        if (after !== before) await this.onSessionChange(sessionId, after)
+      }
     }
     return mutation.result
   }
@@ -443,14 +473,43 @@ export class DelegationStore implements DelegationPort {
     }
     for (const record of recovered) records.set(record.id, record)
     this.records = records
-    if (recovered.length === 0) return
+    const pruned = pruneEnded(records)
+    if (recovered.length === 0 && !pruned) return
     try {
       await writeVersionedJson(this.path, DELEGATIONS_SCHEMA_VERSION, { delegations: [...records.values()] })
     } catch (error) {
       this.onProblem(`application delegation record ${this.path} could not be rewritten after the restart recovery: ${String((error as Error)?.message ?? error)}`)
     }
-    for (const record of recovered) this.onChange(record.appId)
+    for (const record of recovered) {
+      this.onChange(record.appId)
+      if (record.sessionId !== undefined) await this.onSessionChange(record.sessionId, false)
+    }
   }
+}
+
+/**
+ * Keep the newest ended records per application. Active/needs-person rows are
+ * never candidates: only completed history is bounded.
+ * @param records - the table to prune in place.
+ * @returns whether any record was removed.
+ */
+function pruneEnded(records: Map<string, DelegationInfo>): boolean {
+  const ended = new Map<string, DelegationInfo[]>()
+  for (const record of records.values()) {
+    if (record.status !== 'ended') continue
+    const rows = ended.get(record.appId) ?? []
+    rows.push(record)
+    ended.set(record.appId, rows)
+  }
+  let removed = false
+  for (const rows of ended.values()) {
+    rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id))
+    for (const record of rows.slice(MAX_ENDED_DELEGATIONS_PER_APP)) {
+      records.delete(record.id)
+      removed = true
+    }
+  }
+  return removed
 }
 
 /** Parse one persisted delegation body; a malformed record is refused whole. */

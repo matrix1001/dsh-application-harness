@@ -1,7 +1,7 @@
 /* The git-browser workbench: top bar, repository header, the two-pane list /
    detail body and the unified-patch renderer. Design tokens only; the page is
-   registered with `contentLayout: 'fill'`, so the height comes from the shell
-   and the bodies own their scroll. */
+   registered with `contentLayout: 'fill'`, so the shell hands it the whole
+   surface (height and edges) and the bodies own their scroll. */
 
 .view {
   display: flex;
@@ -10,10 +10,8 @@
   min-height: 0;
   min-width: 0;
   overflow: hidden;
-  margin: calc(var(--app-page-block, 16px) * -1) calc(var(--app-page-inline, 24px) * -1);
   background: var(--app-panel, #fff);
   color: var(--app-text, #1f2329);
-  container-type: inline-size;
 }
 
 /* ── top bar ─────────────────────────────────────────────────────────────── */
@@ -132,7 +130,7 @@
   flex: 0 0 auto;
   margin: 10px 16px 0;
   padding: 9px 12px;
-  border: 1px solid #f3c8c5;
+  border: 1px solid var(--app-danger-border, #f3c8c5);
   border-radius: 8px;
   background: var(--app-danger-soft, #fff7f6);
 }
@@ -199,9 +197,11 @@
 .repoNameText {
   flex: 0 1 auto;
   min-width: 0;
+  margin: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font: inherit;
 }
 
 .repoName {
@@ -319,6 +319,30 @@
   padding: 4px 14px 2px;
   color: var(--app-text-muted, #86909c);
   font-size: var(--app-font-caption, 12px);
+}
+
+.filterRow { padding: 0 14px 8px; }
+
+.filterInput {
+  width: 100%;
+  min-height: 30px;
+  padding: 0 var(--app-space-group, 8px);
+  border: 1px solid var(--app-border, #e5e6eb);
+  border-radius: var(--app-radius-sm, 6px);
+  background: var(--app-panel, #fff);
+  color: var(--app-text, #1d2129);
+  font: inherit;
+  font-size: var(--app-font-meta, 12px);
+}
+
+.copyHash {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--app-accent, #4d6bfe);
+  font: inherit;
+  font-size: var(--app-font-meta, 12px);
+  cursor: pointer;
 }
 
 .spacer { flex: 1 1 auto; }
@@ -586,10 +610,10 @@
 
 /* ── narrow page: one pane at a time ────────────────────────────────────── */
 
-/* The breakpoint follows the page's own inline size, not the window: when the
+/* The breakpoint follows the shell's content column, not the window: when the
  * sidebar or the dock takes width, the content is already narrow while the
- * viewport still looks wide. `.view` is the query container
- * (`container-type: inline-size` above); 720 preserves the previous visual. */
+ * viewport still looks wide. The page itself is not a query container (the
+ * shell's column is); 720 preserves the previous visual. */
 @container (max-width: 720px) {
   .listPane { flex-basis: 320px; }
   .lastCommit { display: none; }
@@ -613,4 +637,17 @@
   .lineNo { flex-basis: 30px; padding: 0 4px; }
   .line { font-size: var(--app-font-caption, 12px); }
   .recentList { width: calc(100vw - 20px); }
+}
+
+@container (max-width: 720px) {
+  /* The repository header's action buttons are the page's tool row: they keep
+     the 44px touch floor on the narrow page only. */
+  .actionBtn,
+  .openBtn,
+  .fileRow,
+  .historyRow,
+  .tabs [role='tab'],
+  .managePermissions {
+    min-height: var(--app-row-touch, 44px);
+  }
 }

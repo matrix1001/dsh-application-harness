@@ -1,3 +1,7 @@
+import { createHash } from 'node:crypto'
+import { mkdirSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import tsconfigPaths from 'vite-tsconfig-paths'
 import { defineConfig } from 'vitest/config'
@@ -49,7 +53,19 @@ function standardDecoratorPlugin() {
 const pathsPlugin = (): ReturnType<typeof tsconfigPaths> =>
   tsconfigPaths({ projects: ['./tsconfig.test-paths.json'] })
 
+const ROOT = fileURLToPath(new URL('.', import.meta.url))
+
+// Vite/Vitest cache: a FIXED directory inside the repo's gitignored `tmp/`
+// (removed with `pnpm clean`), not a fresh per-pid directory under the OS temp
+// dir — those accumulated forever. The checkout's path hash keeps two checkouts
+// that happen to share a temp root apart; a config load drops the previous
+// content so a transform cached from an older source line cannot be reused.
+const cacheDir = join(ROOT, 'tmp', 'vitest-cache', createHash('sha256').update(ROOT).digest('hex').slice(0, 12))
+rmSync(cacheDir, { recursive: true, force: true })
+mkdirSync(cacheDir, { recursive: true })
+
 export default defineConfig({
+  cacheDir,
   plugins: [standardDecoratorPlugin(), pathsPlugin()],
   test: {
     include: ['packages/*/*/tests/**/*.spec.ts', 'packages/*/*/tests/**/*.spec.tsx', 'apps/*/*/tests/**/*.spec.ts', 'apps/*/*/tests/**/*.spec.tsx'],

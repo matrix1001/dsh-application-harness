@@ -13,7 +13,7 @@
  */
 
 import { createSnapshotStore, type SnapshotStore } from '@matrix1001/dsh-application-harness-client-chrome'
-import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
+import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { JsonValue } from '@matrix1001/dsh-application-harness-host-bridge/client'
 import type {
   ApplicationUiPatch, ApplicationUiState, ApplicationView, ApplicationViewRegistry,

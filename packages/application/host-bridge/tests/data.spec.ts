@@ -60,6 +60,34 @@ describe('application data page', () => {
     }
   })
 
+  it('compacts the unified database file', async () => {
+    const db = join(tempDir(), 'app-data.sqlite')
+    const { bridge, dispose } = await host([demoApp('alpha')], {}, { dataPath: db })
+    try {
+      expect(bridge.dataCompact().byteSize).toBeGreaterThan(0)
+    } finally {
+      await dispose()
+    }
+  })
+
+  it('answers an in-memory compact without a size and refuses an over-cap export', async () => {
+    const memory = await host([demoApp('alpha')], {}, { dataPath: ':memory:' })
+    try {
+      expect(memory.bridge.dataCompact()).toEqual({})
+    } finally {
+      await memory.dispose()
+    }
+    const file = await host([demoApp('alpha')], {}, { dataPath: join(tempDir(), 'app-data.sqlite') })
+    try {
+      const gated = file.appStore.openForMount('alpha')
+      gated.attach({ appId: 'alpha', use: async (_name: string, work: () => unknown) => await work() } as never)
+      gated.documents.put('big', { value: 'x'.repeat(65 * 1024 * 1024) })
+      expect(() => file.bridge.dataExport('alpha')).toThrow(/exceeds/u)
+    } finally {
+      await file.dispose()
+    }
+  })
+
   it('uses the application id as the unified namespace', async () => {
     const db = join(tempDir(), 'app-data.sqlite')
     const store = new SqliteDataStore({ dbPath: db })
@@ -572,7 +600,7 @@ describe('application data import', () => {
   it('refuses an oversized or too-deep import before parsing it into the store', async () => {
     const { bridge, dispose } = await host([demoApp('alpha'), demoApp('beta')], {}, { dataPath: join(tempDir(), 'app-data.sqlite') })
     try {
-      expect(() => bridge.dataImportPreview('alpha', 'x'.repeat(8 * 1024 * 1024 + 1))).toThrow(/exceeds/u)
+      expect(() => bridge.dataImportPreview('alpha', 'x'.repeat(64 * 1024 * 1024 + 1))).toThrow(/exceeds/u)
       let deep: unknown = {}
       for (let index = 0; index < 45; index += 1) deep = { nested: deep }
       expect(() => bridge.dataImportPreview('alpha', JSON.stringify({ version: 1, apps: { alpha: deep } }))).toThrow(/depth/u)

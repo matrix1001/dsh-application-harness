@@ -39,3 +39,11 @@ test('release:check delegates to the named gate', () => {
   const release = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).scripts['release:check']
   assert.equal(release, 'node scripts/gate.mjs', 'release:check must delegate to the named gate')
 })
+
+test('CI selects every named gate step', () => {
+  const ci = readFileSync(join(ROOT, '.github/workflows/ci.yml'), 'utf8')
+  const selected = /gate\.mjs --only ([^\n]+)/u.exec(ci)?.[1]?.split(',').map(name => name.trim())
+  assert.ok(selected !== undefined && selected.length > 0, 'ci.yml must name the gate steps it runs')
+  const listed = run('--list').stdout.trim().split('\n').map(line => line.trim().split(/\s+/u)[0])
+  assert.deepEqual([...selected].sort(), listed.sort(), 'ci.yml and gate --list must select the same steps')
+})

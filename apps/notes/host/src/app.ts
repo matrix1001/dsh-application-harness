@@ -16,7 +16,8 @@ import { randomUUID } from 'node:crypto'
 import { AppError } from '@matrix1001/dsh-application-harness-runtime'
 import type { ModelPort } from '@matrix1001/dsh-application-harness-host-bridge'
 import type { AppContext, AppDeclaration, OperationContext } from '@matrix1001/dsh-application-harness-runtime'
-import { GatedStore } from '@matrix1001/dsh-application-harness-store'
+import { cappedRecord, diffRecord, diffRecordRows, readRecordRows, GatedStore } from '@matrix1001/dsh-application-harness-store'
+export { cappedRecord }
 import { TextSearchIndex } from '@deepseek-ai/dsh-util-text-search'
 import {
   AttachmentStore,
@@ -72,7 +73,7 @@ export interface AttachmentReceipt {
   attachmentId: string
 }
 
-/** The whole durable document. */
+/** The whole loaded snapshot of note rows. */
 export interface NotesDocument {
   schemaVersion: 2
   notes: Note[]
@@ -147,22 +148,33 @@ const SCHEMA_VERSION = 2
 const MAX_BODY = 100_000
 const MAX_TAGS = 20
 const MAX_TAG = 40
-/** The one document scope this application persists (one notes document per namespace). */
+/** The pre-record whole-document scope; read once for migration. */
 const DOCUMENT_SCOPE = 'document'
+const META_COLLECTION = 'note-meta'
+const BODY_COLLECTION = 'note-body'
+const RECEIPT_COLLECTION = 'receipts'
+const ATTACHMENT_RECEIPT_COLLECTION = 'attachment-receipts'
+/** How many request receipts one note document keeps for retry replay. */
+const RECEIPT_LIMIT = 1000
 
+/** One note's durable metadata (the body lives in its own collection row). */
+type NoteMeta = Omit<Note, 'body'>
+
+/** A collection row as the repository reads it. */
 function empty(): NotesDocument {
   return { schemaVersion: SCHEMA_VERSION, notes: [] }
+}
+
+/** Split a note into the metadata row and the body row. */
+function metaOf(note: Note): NoteMeta {
+  const { body: _body, ...meta } = note
+  return meta
 }
 
 /** Normalize one loaded note: every note carries an attachment metadata array, invalid entries are dropped. */
 function normalizeNote(note: Note): Note {
   const attachments = note.attachments.filter(isAttachmentMeta)
   return { ...note, attachments }
-}
-
-/** Normalize one loaded document: drop invalid attachment metadata. */
-function normalizeDocument(document: NotesDocument): NotesDocument {
-  return { ...document, notes: document.notes.map(normalizeNote) }
 }
 
 function summary(note: Note): NoteSummary {
@@ -202,14 +214,14 @@ function oversized(attachments: readonly NoteAttachment[]): boolean {
   return attachmentBytes(attachments) > MAX_NOTE_ATTACHMENT_BYTES
 }
 
-/** The note repository: one document, one serialized writer, capability-gated. */
+/** The note repository: one record snapshot, one serialized writer, capability-gated. */
 export class NotesRepository {
   private readonly store: GatedStore
   private readonly attachments: AttachmentStore
   private readonly model: ModelPort | undefined
   private document: NotesDocument = empty()
-  private revision: number | undefined
   private loaded = false
+  private loading: Promise<void> | undefined
   private queue: Promise<unknown> = Promise.resolve()
 
   constructor(store: GatedStore, attachments: AttachmentStore, model?: ModelPort) {
@@ -226,18 +238,88 @@ export class NotesRepository {
     if (!this.loaded) await this.load()
   }
 
-  /** Load the durable document; a missing document is an empty first run. */
+  /**
+   * Load the record layout: metadata rows, body rows and the two receipt
+   * collections. A pre-record whole document is migrated once, in the same
+   * transaction that removes it; a migration failure leaves it untouched.
+   */
   async load(): Promise<void> {
-    const stored = await this.store.documents.get<NotesDocument>(DOCUMENT_SCOPE)
-    if (stored === undefined) { this.document = empty(); this.revision = undefined; this.loaded = true; return }
-    /* v8 ignore next -- corrupt store is a defensive branch with no normal producer */
-    if (stored.value.schemaVersion !== SCHEMA_VERSION || !Array.isArray(stored.value.notes)) {
-      /* v8 ignore next -- a corrupt store is refused before any schema-dependent path */
-      throw new AppError('storage-corrupt', 'notes: unsupported or malformed document')
+    if (this.loading !== undefined) return await this.loading
+    const run = this.loadOnce()
+    this.loading = run
+    try {
+      await run
+    } finally {
+      this.loading = undefined
     }
-    this.document = normalizeDocument(stored.value)
-    this.revision = stored.revision
+  }
+
+  /** The one-pass load; concurrent callers share the public entry's promise. */
+  private async loadOnce(): Promise<void> {
+    const legacy = await this.store.documents.get<NotesDocument>(DOCUMENT_SCOPE)
+    if (legacy !== undefined) await this.migrateLegacy(legacy.value)
+    const [metas, bodies, receipts, attachmentReceipts] = await Promise.all([
+      readRecordRows<NoteMeta>(this.store.collections.open(META_COLLECTION)),
+      readRecordRows<string>(this.store.collections.open(BODY_COLLECTION)),
+      readRecordRows<string>(this.store.collections.open(RECEIPT_COLLECTION)),
+      readRecordRows<AttachmentReceipt>(this.store.collections.open(ATTACHMENT_RECEIPT_COLLECTION)),
+    ])
+    const bodyById = new Map(bodies.map(row => [row.key, row.value]))
+    const notes = metas.sort((left, right) => left.seq - right.seq || left.key.localeCompare(right.key)).map((row) => {
+      const meta = row.value
+      /* v8 ignore next -- a corrupt meta row is a defensive branch with no normal producer */
+      if (typeof meta !== 'object' || meta === null || meta.id !== row.key) throw new AppError('storage-corrupt', 'notes: malformed note metadata')
+      return normalizeNote({ ...meta, body: bodyById.get(row.key) ?? '' })
+    })
+    this.document = {
+      schemaVersion: SCHEMA_VERSION,
+      notes,
+      ...(receipts.length === 0 ? {} : { receipts: Object.fromEntries(receipts.map(row => [row.key, row.value])) }),
+      ...(attachmentReceipts.length === 0 ? {} : { attachmentReceipts: Object.fromEntries(attachmentReceipts.map(row => [row.key, row.value])) }),
+    }
     this.loaded = true
+  }
+
+  /**
+   * Move the pre-record whole document into rows and remove it in one
+   * transaction. The record collections must be empty: a half-written layout
+   * is not something a migration may guess about, so it fails closed and
+   * leaves both sides in place for inspection.
+   */
+  private async migrateLegacy(document: NotesDocument): Promise<void> {
+    if (document.schemaVersion !== SCHEMA_VERSION || !Array.isArray(document.notes)
+      || document.notes.some(note => typeof note !== 'object' || note === null
+        || typeof note.id !== 'string' || typeof note.body !== 'string' || !Array.isArray(note.attachments))) {
+      throw new AppError('storage-corrupt', 'notes: unsupported pre-record document')
+    }
+    const counts = await Promise.all([
+      this.store.collections.open(META_COLLECTION).count(),
+      this.store.collections.open(BODY_COLLECTION).count(),
+      this.store.collections.open(RECEIPT_COLLECTION).count(),
+      this.store.collections.open(ATTACHMENT_RECEIPT_COLLECTION).count(),
+    ])
+    if (counts.some(count => count > 0)) {
+      throw new AppError('storage-corrupt', 'notes: pre-record document and record rows both exist')
+    }
+    const notes = document.notes.map(normalizeNote)
+    await this.store.transaction((tx) => {
+      const meta = tx.collections.open(META_COLLECTION)
+      const body = tx.collections.open(BODY_COLLECTION)
+      for (const note of notes) {
+        meta.put(note.id, metaOf(note))
+        body.put(note.id, note.body)
+      }
+      const receiptRows = tx.collections.open(RECEIPT_COLLECTION)
+      for (const [key, value] of Object.entries(cappedRecord(document.receipts, RECEIPT_LIMIT))) {
+        receiptRows.put(key, value)
+      }
+      const attachmentRows = tx.collections.open(ATTACHMENT_RECEIPT_COLLECTION)
+      for (const [key, value] of Object.entries(cappedRecord(document.attachmentReceipts, RECEIPT_LIMIT))) {
+        attachmentRows.put(key, value)
+      }
+      /* v8 ignore next -- the document was read immediately before this transaction */
+      if (!tx.documents.delete(DOCUMENT_SCOPE)) throw new AppError('storage-corrupt', 'notes: pre-record document vanished during migration')
+    })
   }
 
   /** Summarize one note through the platform model. Read-only; never writes the note. */
@@ -343,11 +425,44 @@ export class NotesRepository {
       return {
         ...document,
         notes: [...document.notes, created],
-        ...(input.requestId === undefined ? {} : { receipts: { ...(document.receipts ?? {}), [input.requestId]: created.id } }),
+        ...(input.requestId === undefined ? {} : { receipts: cappedRecord({ ...(document.receipts ?? {}), [input.requestId]: created.id }, RECEIPT_LIMIT) }),
       }
     })
     ctx.notifyChanged()
     return created!
+  }
+
+  /**
+   * Copy one live note: the title gains a 「副本」 suffix, body/tags/pinned are
+   * kept, the id is fresh and the copy starts at version 1. Attachments and the
+   * source reference are deliberately NOT copied — attachment bytes belong to
+   * the original note's storage quota, and a citation would point the copy at
+   * another application's record instead of at this one. A trashed note is not
+   * a live source (restore it first), and a missing id is `not-found`.
+   */
+  async duplicate(id: string, ctx: OperationContext): Promise<NoteSummary> {
+    await this.ensureLoaded()
+    const now = Date.now()
+    let copy: Note | undefined
+    await this.write((document) => {
+      const source = document.notes.find((note) => note.id === id)
+      if (source === undefined) throw new AppError('not-found', `notes: no note ${id}`)
+      if (!live(source)) throw new AppError('not-found', `notes: no live note ${id}`)
+      copy = {
+        id: `n_${randomUUID()}`,
+        title: `${source.title} 副本`,
+        body: source.body,
+        tags: [...source.tags],
+        pinned: source.pinned,
+        attachments: [],
+        createdAt: now,
+        updatedAt: now,
+        version: 1,
+      }
+      return { ...document, notes: [...document.notes, copy] }
+    })
+    ctx.notifyChanged()
+    return summary(copy!)
   }
 
   /** Update one note with optimistic concurrency; attachment metadata is preserved. */
@@ -414,6 +529,25 @@ export class NotesRepository {
     return restored!
   }
 
+  /** Permanently remove every soft-deleted note and the bytes only they referenced. */
+  async purgeTrash(ctx: OperationContext): Promise<{ removed: number }> {
+    await this.ensureLoaded()
+    const trashed = this.document.notes.filter(note => note.deletedAt !== undefined)
+    if (trashed.length === 0) return { removed: 0 }
+    await this.write(document => ({
+      ...document,
+      notes: document.notes.filter(note => note.deletedAt === undefined),
+    }))
+    const referenced = new Set(this.document.notes.flatMap(note => note.attachments.map(attachment => attachment.id)))
+    for (const note of trashed) {
+      for (const attachment of note.attachments) {
+        if (!referenced.has(attachment.id)) await this.attachments.remove(attachment.id).catch(() => undefined)
+      }
+    }
+    ctx.notifyChanged()
+    return { removed: trashed.length }
+  }
+
   /**
    * Attach one file to a live note. The bytes are committed before the note
    * metadata (a failed metadata write removes this upload's bytes); the
@@ -451,7 +585,7 @@ export class NotesRepository {
           ...document,
           notes: document.notes.map((candidate) => candidate.id === noteId ? updated : candidate),
           ...(input.requestId === undefined ? {} : {
-            attachmentReceipts: { ...(document.attachmentReceipts ?? {}), [input.requestId]: { noteId, attachmentId: stored.id } },
+            attachmentReceipts: cappedRecord({ ...(document.attachmentReceipts ?? {}), [input.requestId]: { noteId, attachmentId: stored.id } }, RECEIPT_LIMIT),
           }),
         }))
       } catch (error) {
@@ -663,13 +797,45 @@ export class NotesRepository {
 
   /** Apply one change on the already-serialized snapshot (caller owns the queue). */
   private async persist(change: (document: NotesDocument) => NotesDocument): Promise<void> {
-    const next = change(this.document)
-    const stored = await this.store.documents.put(DOCUMENT_SCOPE, next, {
-      schemaVersion: SCHEMA_VERSION,
-      ...(this.revision === undefined ? {} : { expectedRevision: this.revision }),
-    })
-    this.document = stored.value
-    this.revision = stored.revision
+    const before = this.document
+    const next = change(before)
+    const notes = diffRecordRows(before.notes, next.notes)
+    const previous = new Map(before.notes.map(note => [note.id, note]))
+    const receipts = diffRecord(before.receipts, next.receipts)
+    const attachmentReceipts = diffRecord(before.attachmentReceipts, next.attachmentReceipts)
+    const unchanged = notes.changed.length === 0 && notes.removed.length === 0
+      && receipts.put.length === 0 && receipts.remove.length === 0
+      && attachmentReceipts.put.length === 0 && attachmentReceipts.remove.length === 0
+    if (!unchanged) {
+      await this.store.transaction((tx) => {
+        const meta = tx.collections.open(META_COLLECTION)
+        const body = tx.collections.open(BODY_COLLECTION)
+        for (const id of notes.removed) {
+          const stored = meta.get<NoteMeta>(id)
+          if (stored !== undefined && stored.value.version !== previous.get(id)?.version) {
+            throw new AppError('stale-version', 'notes: storage conflict; the note changed, reload and retry')
+          }
+          meta.delete(id)
+          body.delete(id)
+        }
+        for (const note of notes.changed) {
+          const stored = meta.get<NoteMeta>(note.id)
+          const expected = previous.get(note.id)?.version ?? 0
+          if (stored !== undefined && stored.value.version !== expected) {
+            throw new AppError('stale-version', 'notes: storage conflict; the note changed, reload and retry')
+          }
+          meta.put(note.id, metaOf(note))
+          body.put(note.id, note.body)
+        }
+        const receiptRows = tx.collections.open(RECEIPT_COLLECTION)
+        for (const [key, value] of receipts.put) receiptRows.put(key, value)
+        for (const key of receipts.remove) receiptRows.delete(key)
+        const attachmentRows = tx.collections.open(ATTACHMENT_RECEIPT_COLLECTION)
+        for (const [key, value] of attachmentReceipts.put) attachmentRows.put(key, value)
+        for (const key of attachmentReceipts.remove) attachmentRows.delete(key)
+      })
+    }
+    this.document = next
   }
 
   /** Serialize one async unit of work behind every earlier write. */
@@ -733,7 +899,7 @@ export function NotesDeclaration(repository: NotesRepository): AppDeclaration {
     id: 'notes',
     name: '笔记',
     description: '资料、标签、来源与附件。',
-    version: '0.1.1-dev.0',
+    version: '0.1.2',
     generation: 2,
     data: { kind: 'unified', namespace: 'notes', schemaVersion: SCHEMA_VERSION },
     capabilities: ['storage', 'model'],
@@ -775,9 +941,11 @@ export function NotesDeclaration(repository: NotesRepository): AppDeclaration {
       resolveNotes: read('Resolve note summaries by id', { ids: { type: 'array', items: { type: 'string' }, description: 'Note ids', required: true } }, (args: { ids: string[] }) => repository.resolve(args.ids)) as never,
       listTags: read('List tags with live-note counts', {}, () => repository.tags()) as never,
       create: write('Create a note', { body: str('Markdown body', true), tags: tags('Tags'), pinned: bool('Pinned'), source: { type: 'json' as const, description: 'Source reference' }, requestId: str('Idempotency key') }, (args: { body: string; tags?: string[]; pinned?: boolean; source?: NoteSource; requestId?: string }, ctx: OperationContext) => repository.create(args, ctx)) as never,
+      duplicate: write('Copy a note: fresh id, 「副本」 title suffix, version 1', { id: str('Note id', true) }, (args: { id: string }, ctx: OperationContext) => repository.duplicate(args.id, ctx)) as never,
       update: write('Update a note', { id: str('Note id', true), expectedVersion: { type: 'integer', description: 'Expected note version', required: true }, body: str('Replacement body'), tags: tags('Replacement tags'), pinned: bool('Pinned') }, (args: { id: string; expectedVersion: number; body?: string; tags?: string[]; pinned?: boolean }, ctx: OperationContext) => repository.update(args.id, args.expectedVersion, args, ctx)) as never,
       delete: write('Soft-delete a note', { id: str('Note id', true) }, (args: { id: string }, ctx: OperationContext) => repository.remove(args.id, ctx)) as never,
       restore: write('Restore a soft-deleted note', { id: str('Note id', true) }, (args: { id: string }, ctx: OperationContext) => repository.restore(args.id, ctx)) as never,
+      purgeTrash: local('Permanently delete every note in the trash', {}, 'write', (_args: never, ctx: OperationContext) => repository.purgeTrash(ctx)) as never,
       uploadAttachment: local('Attach one file to a note', {
         noteId: str('Note id', true),
         name: str('Original file name', true),

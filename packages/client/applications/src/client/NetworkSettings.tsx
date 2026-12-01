@@ -12,7 +12,7 @@
  */
 import { useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Button } from '@matrix1001/dsh-application-harness-client-chrome'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import css from './ApplicationsArea.module.css'
 
 /** The settings namespace the app-http host row registers. */
@@ -86,7 +86,13 @@ export function NetworkSettings({ form, t }: NetworkSettingsProps): ReactNode {
 
 /** The form itself; a child so its hooks only run while a served namespace exists. */
 function NetworkProxyForm({ form, t }: { readonly form: NetworkForm; readonly t: TranslateNS<'applications'> }): ReactNode {
-  const snapshot = useSyncExternalStore(form.subscribe, form.getSnapshot)
+  // The platform's ConfigForm controller is a class: its methods read `this`.
+  // Passing them detached makes `getSnapshot` read `this.store` off undefined
+  // and crashes the whole application-area slot (a blank settings page).
+  const snapshot = useSyncExternalStore(
+    (listener) => form.subscribe(listener),
+    () => form.getSnapshot(),
+  )
   const [draft, setDraft] = useState<string>()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string>()

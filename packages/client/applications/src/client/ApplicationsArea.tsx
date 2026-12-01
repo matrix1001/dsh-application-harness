@@ -15,12 +15,12 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 import { Button, Modal } from '@matrix1001/dsh-application-harness-client-chrome'
 import type {
   HostObservable, InjectFace, PropsLocale, PropsRenderSlots, PropsRuntime,
-} from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { Caller, ConfirmationDecision, DelegationInfo, OperationPolicy } from '@matrix1001/dsh-application-harness-host-bridge/client'
 import type {
   ApplicationSettingsProps, ApplicationView, ApplicationViewProps, ManageRequest, PageContext,
 } from './contract.ts'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 // Type-only: loads the platform `GlobalStandardProps.useSessionStatus` declaration
 // the plugin's `uiSession.sessionStatus` inject supplies at runtime. Erased at build time.
 import type {} from '@deepseek-ai/dsh-client-ui-session-status/client'
@@ -34,13 +34,15 @@ import type { ViewportReport } from './viewport.ts'
 import { AppHeader } from './AppHeader.tsx'
 import type { AreaNotice } from './notices.ts'
 import {
-  displayName, dockNeedsAnswer, dockStatusOf as dockStatusFor, onboardingPending, splitPinnedTabs, statusOf,
+  confirmationSentence, displayName, dockStatusOf as dockStatusFor, firstUnseenPendingSession, onboardingPending, splitPinnedTabs, statusOf,
 } from './model.ts'
 import { AppSurface } from './AppSurface.tsx'
 import { describeError } from './shell.ts'
 import type { DelegationSendResult } from './delegation.ts'
 import { DevelopmentDialog } from './DevelopmentDialog.tsx'
+import { PageConfirmation } from './PageConfirmation.tsx'
 import { ManagementPage, defaultTab } from './ManagementPage.tsx'
+import type { AreaSettingsRemote } from './AreaSettings.tsx'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { ManageScrollMemory } from './manage.ts'
 import type { NetworkProxySection } from './NetworkSettings.tsx'
@@ -113,44 +115,48 @@ export interface ApplicationsAreaInjected {
   /** Open (or first-use set up) the application area's dedicated conversation. */
   readonly openAppConversation: () => Promise<ConversationSession | undefined>
   /** Create the dedicated Workspace and its first conversation at the chosen path. */
-  readonly setupAppConversation: (path: string) => Promise<ConversationSession>
-  /** Create a development Session over a source workspace and bind it to the app. */
-  readonly createDevelopmentSession: (appId: string, path: string) => Promise<string>
+  readonly setupAppConversation: () => Promise<ConversationSession>
+  /** Create a development Session in the application's source root and bind it to the app. */
+  readonly createDevelopmentSession: (appId: string) => Promise<string>
+  /** Clear one remembered development binding while keeping its Session. */
+  readonly archiveDevelopmentSession: (sessionId: string) => Promise<void>
   /** Remembered development Sessions for one application. */
   readonly developmentTargets: (appId: string) => readonly { readonly appId: string; readonly sessionId: string }[]
+  /** The application's source root in this checkout; undefined when it has none. */
+  readonly developmentSourceRoot: (appId: string) => Promise<string | undefined>
+  /** Whether the host currently holds at least one unarchived development binding. */
+  readonly hasDevelopmentSessions?: (() => boolean) | undefined
   /** Select one development Session and bind the current page to it. */
   readonly selectDevelopmentSession: (sessionId: string) => Promise<string | undefined>
   /** Retain one development Session for a dock tab (and point the page context at it). */
   readonly retainDevelopmentSession: (sessionId: string) => Promise<ConversationSession | undefined>
-  /** Retain one normal Session for a dock tab; no application page context. */
-  readonly retainNormalSession: (sessionId: string) => Promise<ConversationSession | undefined>
   /** Consume the one-shot request from the conversation header. */
   readonly consumeDock: () => void
   /** A platform Session's title, when the session list has it. */
   readonly sessionTitle: (sessionId: string) => string | undefined
-  /** Normal Sessions that can be opened as dock tabs (not app conversations or development). */
-  readonly normalSessions: () => readonly { readonly sessionId: string; readonly title?: string }[]
   /** Show a Session in the platform's main area, when that face exists. */
   readonly openSession: (sessionId: string) => void
-  /** The host's absolute suggested path for first-use Workspace setup. */
-  readonly suggestedAppConversationPath: () => Promise<string | undefined>
-  /** Open the platform directory picker for the dedicated Workspace folder. */
-  readonly pickAppConversationFolder?: (() => Promise<string | undefined>) | undefined
   /** Attach or detach the current page pointer from the application conversation. */
   readonly setAppConversationContextEnabled: (enabled: boolean, sessionId?: string) => Promise<void>
   /** Tell the host which Session the dock currently displays (only it carries page context). */
   readonly setPageContextSession: (sessionId: string | undefined) => void
+  /** The host-assigned id of the page the dock currently displays. */
+  readonly currentPageId: () => string | undefined
   readonly loadTasks: () => void
   /** The props the shell hands one application's registered page (the call pair included). */
   readonly viewProps: (appId: string) => ApplicationViewProps
   /** The application network proxy form; undefined when the platform settings client is not mounted. */
   readonly networkProxy: () => ConfigForm<NetworkProxySection> | undefined
+  /** The area-level settings host commands. */
+  readonly areaSettings: AreaSettingsRemote
   /** The props one application's settings page is rendered with. */
   readonly settingsProps: (appId: string) => ApplicationSettingsProps
   /** Read the call records; with an application, the ones TARGETING it. */
   readonly loadHistory: (appId?: string) => void
   /** Read one application's unified-store facts for the info tab's data section. */
   readonly loadDataInfo: (appId: string) => Promise<import('@matrix1001/dsh-application-harness-host-bridge/client').AppDataInfo>
+  /** Rebuild the unified store file and reclaim free pages. */
+  readonly compactData?: () => Promise<{ byteSize?: number }>
   readonly restorePreview: (appId: string, backupPath: string) => Promise<import('@matrix1001/dsh-application-harness-host-bridge/client').AppDataRestorePreview>
   readonly restoreData: (appId: string, planId: string, requestId: string) => Promise<import('@matrix1001/dsh-application-harness-host-bridge/client').AppDataRestoreResult>
   /** Export one application's unified-store namespace (JSON). */
@@ -262,7 +268,10 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
   // The application area's dedicated conversation pane. It is closed until the
   // header is clicked; opening it remembers (or first-use creates) the area's
   // own Session, bound below through the standard SessionProvider seat.
-  const [conversationOpen, setConversationOpen] = useState(() => preferences.dockExpanded === true)
+  // Live layout preferences: another client (or reconcile) can drop a Session,
+  // and the tab strip must not keep drawing a tab whose binding is gone.
+  const preferencesSnapshot = usePreferences(snapshot => snapshot)
+  const [conversationOpen, setConversationOpen] = useState(() => preferencesSnapshot.dockExpanded === true)
   const [developOpen, setDevelopOpen] = useState(false)
   const [conversation, setConversation] = useState<ConversationSession>()
   const [conversationTargets, setConversationTargets] = useState<readonly { readonly workspaceId: string; readonly sessionId: string }[]>([])
@@ -273,15 +282,13 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
   const [dockWidth, setDockWidth] = useState(preferences.dockWidth ?? 0)
   const [dockDragging, setDockDragging] = useState(false)
   const [dockClosing, setDockClosing] = useState(false)
-  const dockCloseTimer = useRef<ReturnType<typeof setTimeout>>()
+  const dockCloseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [dockOtherOpen, setDockOtherOpen] = useState(preferences.dockOtherDevOpen === true)
-  const [normalTabs, setNormalTabs] = useState<readonly string[]>(preferences.dockNormalTabs ?? [])
   const [hiddenTabs, setHiddenTabs] = useState<readonly string[]>(preferences.dockHidden ?? [])
-  const conversationRef = useRef<ConversationSession>()
+  const conversationRef = useRef<ConversationSession | undefined>(undefined)
   // First-use setup: the pane has no target until a dedicated Workspace exists.
   // The dialog is explicit, and the pane stays closed until the human commits.
   const [setupOpen, setSetupOpen] = useState(false)
-  const [setupPath, setSetupPath] = useState('')
   const [setupBusy, setSetupBusy] = useState(false)
   const [setupError, setSetupError] = useState<string>()
   // The current page is attached by default; the chip is the visible switch.
@@ -412,11 +419,54 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
     dockCloseTimer.current = setTimeout(finishCloseConversation, 240)
   }
 
+  /** Focus the active dock tab, or the dock's back control when no tab is left. */
+  const focusDockTarget = (): void => {
+    setTimeout(() => {
+      const active = root.current?.querySelector<HTMLElement>('[data-app-dock-tab][data-active="true"]')
+      if (active !== null && active !== undefined) { active.focus(); return }
+      root.current?.querySelector<HTMLElement>('[data-app-dock-back]')?.focus()
+    }, 0)
+  }
+
+  // Esc closes the dock, unless a dialog/menu owns the key or the human is
+  // typing in the conversation.
+  useEffect(() => {
+    if (!conversationOpen) return undefined
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (document.querySelector('[role="dialog"]') !== null || document.querySelector('[role="menu"]') !== null) return
+      const target = event.target
+      if (target instanceof HTMLElement && (target.isContentEditable || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) return
+      event.preventDefault()
+      closeConversation()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => { document.removeEventListener('keydown', onKeyDown) }
+  }, [conversationOpen])
+
   useEffect(() => {
     if (!conversationOpen) return
     clearTimeout(dockCloseTimer.current)
     setDockClosing(false)
   }, [conversationOpen])
+
+  // A development tab the host no longer binds must leave the pane, not keep
+  // a Session that can no longer carry the development scope on screen.
+  // Registry notifications repeat while the host settles, and closing writes
+  // preferences — without this guard the effect would feed itself its own
+  // update until React aborts the loop.
+  const droppedDevelopmentTab = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (activeDock?.kind !== 'development') return
+    if (droppedDevelopmentTab.current === activeDock.id) return
+    const known = switchable.some(app => props.developmentTargets(app.id).some(target => target.sessionId === activeDock.id))
+    if (known) return
+    droppedDevelopmentTab.current = activeDock.id
+    closeConversation()
+    // `preferencesSnapshot` is the change signal from the store; `switchable`
+    // and the target accessors are read fresh on each render.
+  }, [preferencesSnapshot, activeDock])
+
 
   useEffect(() => () => { clearTimeout(dockCloseTimer.current) }, [])
 
@@ -447,7 +497,6 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
     /* v8 ignore start -- the add-menu first-use branch reuses the header-chat setup, covered through that path */
     if (props.appConversationTargets().length === 0) {
       setSetupError(undefined)
-      setSetupPath(await props.suggestedAppConversationPath() ?? '')
       setSetupOpen(true)
       return
     }
@@ -472,8 +521,17 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
     }
     const next = await props.openAppConversation()
     if (next === undefined) {
+      // Existing development Sessions are reachable without an area
+      // conversation: open the dock with its tab strip and leave the empty
+      // pane, instead of forcing a first-use Workspace the human did not ask
+      // for. The empty pane's own button still offers that setup.
+      if (props.hasDevelopmentSessions?.() === true) {
+        props.updatePreferences?.({ dockExpanded: true })
+        setConversationOpen(true)
+        focusDockTarget()
+        return
+      }
       setSetupError(undefined)
-      setSetupPath(await props.suggestedAppConversationPath() ?? '')
       setSetupOpen(true)
       return
     }
@@ -483,6 +541,7 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
     if (active !== undefined) setActiveDock({ id: active.sessionId, kind: 'app-conversation' })
     props.updatePreferences?.({ dockExpanded: true, ...(active === undefined ? {} : { dockActive: active.sessionId }) })
     setConversationOpen(true)
+    focusDockTarget()
     refreshTargets()
   }
 
@@ -491,16 +550,16 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
     setSetupBusy(true)
     setSetupError(undefined)
     try {
-      const next = await props.setupAppConversation(setupPath)
+      const next = await props.setupAppConversation()
       conversationRef.current = next
       setConversation(next)
       setConversationOpen(true)
       setSetupOpen(false)
-      setSetupPath('')
       const active = props.appConversationTargets().at(-1) ?? (next.sessionId === undefined ? undefined : { sessionId: next.sessionId })
         if (active !== undefined) setActiveDock({ id: active.sessionId, kind: 'app-conversation' })
       props.updatePreferences?.({ dockExpanded: true, ...(active === undefined ? {} : { dockActive: active.sessionId }) })
       refreshTargets()
+      focusDockTarget()
     } catch (cause) {
       setSetupError(setupErrorMessage(cause, t))
     } finally {
@@ -519,6 +578,27 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
   const openManage = (request: ManageRequest): void => {
     props.openManage(request)
   }
+
+  // Delegations needing a person: no host watch frame names them, so every app
+  // change re-reads the small host table (debounced) and the header reports the
+  // aggregate. The management queue is the answer surface.
+  const [delegationRows, setDelegationRows] = useState<readonly DelegationInfo[]>([])
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const refresh = (): void => {
+      if (timer !== undefined) clearTimeout(timer)
+      timer = setTimeout(() => {
+        void props.delegations().then((rows) => { setDelegationRows(rows) }).catch(() => {})
+      }, 200)
+    }
+    refresh()
+    const disposers = (state.apps ?? []).map(app => props.subscribeChanges(app.id, refresh))
+    return () => {
+      if (timer !== undefined) clearTimeout(timer)
+      for (const dispose of disposers) dispose()
+    }
+  }, [state.apps, props.delegations, props.subscribeChanges])
+  const delegationNeeds = delegationRows.filter(record => record.status === 'needs-person')
 
   // The shell's statuses, floating over the content (never a row above it).
   const shellNotices: AreaNotice[] = []
@@ -582,7 +662,15 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
   // An in-session write confirmation is rendered by the Session conversation;
   // when the dock is closed that card is out of sight. Surface the waiting
   // answer in the header status control and let the button reopen the dock.
-  if (!conversationOpen && dockNeedsAnswer(conversationTargets, sessionStatusById)) {
+  const developmentAttentionTargets = switchable.flatMap(candidate => props.developmentTargets(candidate.id))
+  // A waiting question is actionable wherever the dock is: an app-area or
+  // development Session that is not the one on screen still needs a way in.
+  const pendingAttentionId = firstUnseenPendingSession(
+    [...conversationTargets, ...developmentAttentionTargets],
+    sessionStatusById,
+    conversationOpen ? activeDock?.id : undefined,
+  )
+  if (pendingAttentionId !== undefined) {
     shellNotices.push({
       id: 'dock-pending',
       tone: 'warning',
@@ -591,7 +679,20 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
       actions: [{
         label: t('dock.openPending'),
         anchor: { 'data-dock-open-pending': '' },
-        onClick: () => { void toggleConversation() },
+        onClick: () => { void focusPendingSession(pendingAttentionId) },
+      }],
+    })
+  }
+  if (delegationNeeds.length > 0) {
+    shellNotices.push({
+      id: 'delegations',
+      tone: 'warning',
+      text: t('delegations.pending', { count: String(delegationNeeds.length) }),
+      anchor: { 'data-app-delegations': '' },
+      actions: [{
+        label: t('delegations.open'),
+        anchor: { 'data-app-delegations-open': '' },
+        onClick: () => { openManage({ focus: 'delegations' }) },
       }],
     })
   }
@@ -620,12 +721,17 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
     const app = switchable.find(candidate => candidate.id === appId)
     return app === undefined ? appId : displayName(app, views.get(app.id))
   }
-  const devTab = (target: { readonly appId: string; readonly sessionId: string }, withApp: boolean): DockTabView => ({
-    id: target.sessionId,
-    kind: 'development',
-    title: titleOf(target.sessionId) ?? t('dock.developmentTitle'),
-    ...(withApp ? { appName: appNameOf(target.appId) } : {}),
-  })
+  const devTab = (target: { readonly appId: string; readonly sessionId: string }, withApp: boolean): DockTabView => {
+    return {
+      id: target.sessionId,
+      kind: 'development',
+      // A development Session in an application source Workspace is not in the
+      // area's own Session list, so the platform title can be absent; name the
+      // application instead of showing every such tab as one generic title.
+      title: titleOf(target.sessionId) ?? t('dock.developmentTitleFor', { app: appNameOf(target.appId) }),
+      ...(withApp ? { appName: appNameOf(target.appId) } : {}),
+    }
+  }
   const devView = (target: { readonly appId: string; readonly sessionId: string }, withApp: boolean): DockTabView => withDockStatus(devTab(target, withApp), target.sessionId)
   const currentDevTabs: readonly DockTabView[] = active === undefined ? [] : props.developmentTargets(active.id).map(target => devView(target, false))
   const otherDevTabs: readonly DockTabView[] = switchable
@@ -636,17 +742,11 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
     kind: 'app-conversation',
     title: titleOf(target.sessionId) ?? t('conversation.title'),
   }, target.sessionId))
-  const normalViews: readonly DockTabView[] = normalTabs.map(sessionId => withDockStatus({
-    id: sessionId,
-    kind: 'normal',
-    title: titleOf(sessionId) ?? t('dock.normalSession'),
-  }, sessionId))
-  const mainDockTabs: readonly DockTabView[] = [...appTabs, ...currentDevTabs, ...normalViews]
+  const mainDockTabs: readonly DockTabView[] = [...appTabs, ...currentDevTabs]
   const allDockTabs: readonly DockTabView[] = [...mainDockTabs, ...otherDevTabs]
   const dockTabs: readonly DockTabView[] = mainDockTabs.filter(tab => !hiddenTabs.includes(tab.id))
   const visibleOtherDevTabs: readonly DockTabView[] = otherDevTabs.filter(tab => !hiddenTabs.includes(tab.id))
   const openableTabs: readonly DockTabView[] = allDockTabs.filter(tab => hiddenTabs.includes(tab.id))
-  const normalChoices = props.normalSessions()
   const activeDockId = activeDock?.id ?? ''
   // The dock follows the right panel's frame geometry: first open at 45% of
   // the area, min 300, max min(70% of the area, area - 400 for the page).
@@ -654,7 +754,7 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
   const dockMaxWidth = Math.max(300, Math.min(Math.round(areaWidthForDock * 0.7), areaWidthForDock - 400))
   const effectiveDockWidth = Math.min(dockMaxWidth, Math.max(300, dockWidth === 0 ? Math.round(areaWidthForDock * 0.45) : dockWidth))
 
-  const setDockPreferences = (patch: Partial<{ dockExpanded: boolean; dockWidth: number; dockActive: string; dockOtherDevOpen: boolean; dockNormalTabs: readonly string[]; dockHidden: readonly string[] }>): void => {
+  const setDockPreferences = (patch: Partial<{ dockExpanded: boolean; dockWidth: number; dockActive: string; dockOtherDevOpen: boolean; dockHidden: readonly string[] }>): void => {
     props.updatePreferences?.(patch)
   }
 
@@ -675,26 +775,20 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
     setDockPreferences({ dockExpanded: true, dockActive: sessionId })
   }
 
-  const openNormalTab = async (sessionId: string): Promise<void> => {
-    const next = await props.retainNormalSession(sessionId)
-    if (next === undefined) return
-    conversationRef.current?.release()
-    conversationRef.current = next
-    setConversation(next)
-    setActiveDock({ id: sessionId, kind: 'normal' })
-    setConversationOpen(true)
-    const nextTabs = normalTabs.includes(sessionId) ? normalTabs : [...normalTabs, sessionId]
-    setNormalTabs(nextTabs)
-    setDockPreferences({ dockExpanded: true, dockActive: sessionId, dockNormalTabs: nextTabs })
+  /** Bring the Session with an unseen question into the dock. */
+  async function focusPendingSession(sessionId: string): Promise<void> {
+    if (conversationTargets.some(target => target.sessionId === sessionId)) {
+      await chooseConversation(sessionId)
+      return
+    }
+    const owner = switchable.find(candidate => props.developmentTargets(candidate.id).some(target => target.sessionId === sessionId))
+    await openDevelopmentTab(sessionId, owner?.id)
   }
 
   const closeDockTab = (sessionId: string): void => {
-    const isNormal = normalTabs.includes(sessionId)
-    const nextNormal = isNormal ? normalTabs.filter(id => id !== sessionId) : normalTabs
-    if (isNormal) setNormalTabs(nextNormal)
-    const nextHidden = isNormal || hiddenTabs.includes(sessionId) ? hiddenTabs : [...hiddenTabs, sessionId]
-    if (!isNormal) setHiddenTabs(nextHidden)
-    setDockPreferences({ ...(isNormal ? { dockNormalTabs: nextNormal } : { dockHidden: nextHidden }) })
+    const nextHidden = hiddenTabs.includes(sessionId) ? hiddenTabs : [...hiddenTabs, sessionId]
+    setHiddenTabs(nextHidden)
+    setDockPreferences({ dockHidden: nextHidden })
     if (activeDock?.id !== sessionId) return
     const remaining = allDockTabs.find(tab => tab.id !== sessionId && !nextHidden.includes(tab.id))
     if (remaining === undefined) {
@@ -702,9 +796,10 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
       conversationRef.current = undefined
       setConversation(undefined)
       setActiveDock(undefined)
+      focusDockTarget()
       return
     }
-    void selectDockTab(remaining.id)
+    void selectDockTab(remaining.id).then(() => { focusDockTarget() })
   }
 
   const togglePageContext = (sessionId: string): void => {
@@ -719,11 +814,9 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
   const closeDockTabsBatch = (ids: readonly string[], keepId: string): void => {
     if (ids.length === 0) return
     const closed = new Set(ids)
-    const nextNormal = normalTabs.filter(id => !closed.has(id))
-    const nextHidden = [...new Set([...hiddenTabs, ...ids.filter(id => !normalTabs.includes(id))])]
-    setNormalTabs(nextNormal)
+    const nextHidden = [...new Set([...hiddenTabs, ...ids])]
     setHiddenTabs(nextHidden)
-    setDockPreferences({ dockNormalTabs: nextNormal, dockHidden: nextHidden })
+    setDockPreferences({ dockHidden: nextHidden })
     if (activeDock === undefined || !closed.has(activeDock.id)) return
     void selectDockTab(keepId)
   }
@@ -753,7 +846,6 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
       await openDevelopmentTab(sessionId, target?.appId)
       return
     }
-    if (normalTabs.includes(sessionId)) await openNormalTab(sessionId)
   }
 
   // Restore the remembered tab when the dock opens; a fresh dock starts on the
@@ -764,11 +856,10 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
     const visible = conversationTargets.filter(candidate => !hiddenTabs.includes(candidate.sessionId))
     const target = visible.find(candidate => candidate.sessionId === remembered) ?? visible.at(-1)
     if (target !== undefined) { void chooseConversation(target.sessionId); return }
-    if (remembered !== undefined && normalTabs.includes(remembered) && !hiddenTabs.includes(remembered)) void openNormalTab(remembered)
     // A remembered development tab is restored by the area's own tabs once the
     // session list and page-context owner are ready; the app conversation is
     // the safe fallback.
-  }, [conversationOpen, activeDock, conversationTargets, preferences.dockActive, hiddenTabs, normalTabs])
+  }, [conversationOpen, activeDock, conversationTargets, preferences.dockActive, hiddenTabs])
 
 
   // One-shot request from the DSH conversation header.
@@ -786,7 +877,6 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
     }
     props.consumeDock()
     if (dockRequest.kind === 'development') { void openDevelopmentTab(dockRequest.sessionId, dockRequest.appId); return }
-    void openNormalTab(dockRequest.sessionId)
   }, [dockRequest, conversationTargets])
 
   const startDockResize = (event: ReactPointerEvent<HTMLDivElement>): void => {
@@ -825,6 +915,11 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
     handle.addEventListener('pointercancel', finish)
     handle.addEventListener('lostpointercapture', finish)
   }
+
+  const currentPageId = props.currentPageId()
+  const pageConfirmation = currentPageId === undefined
+    ? undefined
+    : state.confirmations.find(request => request.interaction.kind === 'page' && request.interaction.pageId === currentPageId)
 
   return (
     <div className={css.area} ref={root} data-applications-area data-narrow={compact ? 'true' : undefined}>
@@ -869,7 +964,6 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
                 openableTabs={openableTabs}
                 onOpenTab={(id) => { void selectDockTab(id) }}
                 otherOpen={dockOtherOpen}
-                normalChoices={normalChoices}
                 onSelect={(id) => { void selectDockTab(id) }}
                 onClose={closeDockTab}
                 onCloseOthers={closeOtherDockTabs}
@@ -882,10 +976,10 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
                 onCollapse={closeConversation}
                 onNewConversation={() => { void newConversation() }}
                 onNewDevelopment={() => { setDevelopOpen(true) }}
-                onOpenNormal={(sessionId) => { void openNormalTab(sessionId) }}
                 onOpenInSession={(sessionId) => { props.openSession(sessionId) }}
                 narrow={!wide}
                 onBack={closeConversation}
+                notices={shellNotices}
                 t={t}
               />
             </div>
@@ -915,6 +1009,7 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
           onboardingSuppressed={managing}
           onDebug={(appId) => { openManage({ appId, tab: 'status' }) }}
             t={t}
+            covered={(!wide && conversationOpen) || managing}
           />
           {(conversationOpen || dockClosing) && (
             <ApplicationsDockBody width={conversationOpen ? effectiveDockWidth : 0} narrow={!wide} t={t}>
@@ -948,6 +1043,20 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
             data-dragging={dockDragging ? 'true' : undefined}
             style={{ left: `calc(100% - ${effectiveDockWidth}px)` }}
             onPointerDown={startDockResize}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t('dock.resize')}
+            aria-valuemin={300}
+            aria-valuemax={dockMaxWidth}
+            aria-valuenow={effectiveDockWidth}
+            tabIndex={0}
+            onKeyDown={(event) => {
+              const delta = event.key === 'ArrowLeft' ? 10 : event.key === 'ArrowRight' ? -10 : 0
+              if (delta === 0) return
+              event.preventDefault()
+              const step = event.shiftKey ? delta * 5 : delta
+              setDockWidth(Math.min(dockMaxWidth, Math.max(300, effectiveDockWidth + step)))
+            }}
           />
         )}
       </div>
@@ -965,11 +1074,13 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
           notices={shellNotices}
           onOpenApp={openManagedApp}
           networkProxy={props.networkProxy}
+          areaSettings={props.areaSettings}
           settingsProps={props.settingsProps}
           viewProps={props.viewProps}
           loadHistory={props.loadHistory}
           loadTasks={props.loadTasks}
           loadDataInfo={props.loadDataInfo}
+          {...(props.compactData === undefined ? {} : { compactData: props.compactData })}
           restorePreview={props.restorePreview}
           restoreData={props.restoreData}
           exportData={props.exportData}
@@ -1015,34 +1126,6 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
           >
             <h2 className={css.conversationSetupTitle}>{t('conversation.setup.title')}</h2>
             <p className={css.conversationSetupBody}>{t('conversation.setup.body')}</p>
-            <label className={css.conversationSetupField}>
-              <span>{t('conversation.setup.path')}</span>
-              <div className={css.conversationSetupPathRow}>
-                <input
-                  value={setupPath}
-                  placeholder={t('conversation.setup.placeholder')}
-                  autoFocus
-                  onChange={event => { setSetupPath(event.target.value) }}
-                  data-app-conversation-setup-path
-                />
-                {props.pickAppConversationFolder !== undefined && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={setupBusy}
-                    data-app-conversation-setup-pick
-                    onClick={() => {
-                      void props.pickAppConversationFolder?.().then((path) => {
-                        if (path !== undefined) setSetupPath(path)
-                      })
-                    }}
-                  >
-                    {t('conversation.setup.browse')}
-                  </Button>
-                )}
-              </div>
-            </label>
             <p className={css.conversationSetupHint} data-app-conversation-setup-hint>{t('conversation.setup.hint')}</p>
             {setupError !== undefined && (
               <p className={css.conversationSetupError} role="alert" data-app-conversation-setup-error>{setupError}</p>
@@ -1051,7 +1134,7 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
               <Button type="button" size="sm" variant="ghost" disabled={setupBusy} data-app-conversation-setup-cancel onClick={() => { setSetupOpen(false) }}>
                 {t('conversation.setup.cancel')}
               </Button>
-              <Button type="submit" size="sm" variant="primary" disabled={setupBusy || setupPath.trim() === ''}>
+              <Button type="submit" size="sm" variant="primary" disabled={setupBusy}>
                 {setupBusy ? t('conversation.setup.busy') : t('conversation.setup.create')}
               </Button>
             </div>
@@ -1164,6 +1247,20 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
           create={props.createDevelopmentSession}
           sessions={props.developmentTargets(active.id)}
           openSession={(sessionId) => { void openDevelopmentTab(sessionId, active.id) }}
+          sourceRoot={() => props.developmentSourceRoot(active.id)}
+          archive={async (sessionId) => {
+            await props.archiveDevelopmentSession(sessionId)
+            if (activeDock?.id === sessionId) closeConversation()
+          }}
+          t={t}
+        />
+      )}
+      {pageConfirmation !== undefined && (
+        <PageConfirmation
+          request={pageConfirmation}
+          answer={props.answer}
+          cancel={props.cancelConfirmation}
+          sentence={request => confirmationSentence(request, state.apps ?? [], views, t)}
           t={t}
         />
       )}

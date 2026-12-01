@@ -12,6 +12,9 @@
       "path": "../../../packages/client/applications"
     },
     {
+      "path": "../../../packages/client/chrome"
+    },
+    {
       "path": "../../../packages/client/object-reference"
     }
   ]

@@ -9,7 +9,7 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppInfo } from '@matrix1001/dsh-application-harness-host-bridge/client'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { PermissionOnboarding } from '../src/client/PermissionOnboarding.tsx'
 import type { ApplicationsState } from '../src/client/shell.ts'
 

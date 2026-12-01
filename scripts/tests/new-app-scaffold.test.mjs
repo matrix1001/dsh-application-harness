@@ -27,7 +27,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -71,6 +71,15 @@ test('the default scaffold writes a host declaration and a view whose peers pass
     assert.match(instructions, /deployment\.yml/u)
     assert.match(instructions, /inject-contract\.json/u)
     assert.match(instructions, /node scripts\/deps\.mjs/u)
+    // The two wiring steps the list used to omit: the generated dsh.appRow
+    // becomes a patch row, so the host (and view) package must also enter the
+    // bundle manifest's dependencies — the first verify-build-role run rejects
+    // the tree otherwise ("row … is not declared among the bundle's children").
+    assert.match(instructions, /packages\/bundle\/app-harness\/package\.json/u)
+    assert.match(instructions, /dependencies/u)
+    assert.match(instructions, /"@matrix1001\/dsh-application-harness-demo": "workspace:\*"/u)
+    assert.match(instructions, /"@matrix1001\/dsh-application-harness-demo-view": "workspace:\*"/u)
+    assert.match(instructions, /node scripts\/verify-build-role\.mjs/u)
     const hostManifest = JSON.parse(readFileSync(join(root, 'apps/demo/host/package.json'), 'utf8'))
     const viewManifest = JSON.parse(readFileSync(join(root, 'apps/demo/view/package.json'), 'utf8'))
     assert.equal(hostManifest.name, '@matrix1001/dsh-application-harness-demo')
@@ -146,11 +155,14 @@ test('the default scaffold writes a host declaration and a view whose peers pass
 test('--no-view scaffolds the host package only', () => {
   const root = scaffoldRoot()
   try {
-    scaffold(root, 'solo', ['--no-view'])
+    const instructions = scaffold(root, 'solo', ['--no-view'])
     assert.equal(existsSync(join(root, 'apps/solo/host/package.json')), true)
     assert.equal(existsSync(join(root, 'apps/solo/view')), false)
     assert.deepEqual(checkPeerShape(root), [])
     // The wiring follows the product: nothing named the skipped view package.
+    assert.match(instructions, /"@matrix1001\/dsh-application-harness-solo": "workspace:\*"/u)
+    assert.doesNotMatch(instructions, /dsh-application-harness-solo-view/u)
+    assert.match(instructions, /node scripts\/verify-build-role\.mjs/u)
     assert.doesNotMatch(readFileSync(join(root, 'tsconfig.client.json'), 'utf8'), /apps\/solo\/view/u)
     assert.doesNotMatch(readFileSync(join(root, 'tsdown.config.ts'), 'utf8'), /apps\/solo\/view/u)
   } finally {
@@ -167,6 +179,36 @@ test('--version is honoured in both forms (it used to be silently dropped)', () 
     assert.equal(JSON.parse(readFileSync(join(root, 'apps/vtwo/host/package.json'), 'utf8')).version, '8.8.8')
     // The flag's VALUE never becomes the appid.
     assert.equal(existsSync(join(root, 'apps/9.9.9/host')), false)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a re-run over an existing app is refused (exit 2) and keeps the author\'s edits', () => {
+  const root = scaffoldRoot()
+  try {
+    scaffold(root, 'taken')
+    const appFile = join(root, 'apps/taken/host/src/app.ts')
+    const original = readFileSync(appFile, 'utf8')
+    // One line the author changed after the first scaffold succeeded.
+    const edited = original.replace("    id: 'taken',", "    id: 'taken-edited',")
+    assert.notEqual(edited, original, 'the fixture edit must land in app.ts')
+    writeFileSync(appFile, edited)
+    const hostWiring = readFileSync(join(root, 'tsconfig.host.json'), 'utf8')
+
+    const again = spawnSync(process.execPath, [SCRIPT, 'taken', '--root', root], { encoding: 'utf8' })
+    assert.equal(again.status, 2)
+    assert.equal(again.stdout, '')
+    assert.match(again.stderr, /apps\/taken/u)
+    assert.match(again.stderr, /already exists and is not empty/u)
+    assert.match(again.stderr, /refusing to overwrite/u)
+    assert.match(again.stderr, /rm -rf apps\/taken/u)
+    assert.match(again.stderr, /mv apps\/taken apps\/taken\.bak/u)
+
+    // The refusal happens BEFORE the first write: neither the edited source nor
+    // the build-graph wiring the run would have touched changed.
+    assert.equal(readFileSync(appFile, 'utf8'), edited)
+    assert.equal(readFileSync(join(root, 'tsconfig.host.json'), 'utf8'), hostWiring)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

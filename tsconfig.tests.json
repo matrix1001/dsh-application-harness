@@ -25,6 +25,13 @@
     // strict settings as the packages' tests.
     "examples/**/tests/**/*.ts",
     "examples/**/tests/**/*.tsx",
+    // The built-in applications' host and view suites are the same kind of
+    // source-plane test: they import our packages by source specifier and must
+    // fail here when a shared shape changes, not only when vitest happens to
+    // run them. The apps' own host/view programs include `src` only, so
+    // without this entry the 27 app test files would typecheck nowhere.
+    "apps/*/*/tests/**/*.ts",
+    "apps/*/*/tests/**/*.tsx",
     // The client suites import .module.css files (and the info-hub view imports
     // the platform-external react-dom through a minimal ambient declaration);
     // the packages' ambient .d.ts files live in src and are only roots of the

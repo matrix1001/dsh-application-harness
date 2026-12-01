@@ -38,7 +38,7 @@ export { renderMarkdown } from './markdown.tsx'
 export type { MarkdownClassNames, MarkdownOptions } from './markdown.tsx'
 export { focusablesOf, useModalFocus } from './modal-focus.ts'
 export { useConfirm, type ConfirmController, type ConfirmOptions } from './confirm.tsx'
-export { BusyBar, NoticeLayer, type NoticeAction, type NoticeItem } from './notices.tsx'
+export { BusyBar, NoticeLayer, useNotice, type NoticeAction, type NoticeController, type NoticeInput, type NoticeItem } from './notices.tsx'
 export { EmptyState, type EmptyStateProps } from './empty-state.tsx'
 export { ReadFailure, type ReadFailureProps } from './read-failure.tsx'
 export { LocalFailure, type LocalFailureProps } from './local-failure.tsx'
@@ -51,11 +51,14 @@ export {
 export { createSnapshotStore, type SnapshotSelectorHook, type SnapshotStore, type SnapshotStoreOptions } from './snapshot-store.ts'
 export { useUiChoice, useUiField, useUiState, type ApplicationUiPatch, type ApplicationUiState, type ApplicationUiStore } from './view-state.ts'
 export { useScrollMemory, type ScrollMemory, type ScrollMemoryOptions } from './scroll-memory.ts'
+export { useViewportReport, type ViewportReportFace } from './viewport.ts'
+export { usePendingCalls, type PendingCallFace, type PendingCalls } from './pending.ts'
+export { usePageEscape } from './page-escape.ts'
 export {
   SettingRow, SettingsGroup, SettingsLayout,
   type SettingRowProps, type SettingsGroupProps, type SettingsLayoutProps,
 } from './settings.tsx'
-export { formatFullTimestamp, formatLocalDateTime } from './time.ts'
+export { formatFullTimestamp, formatLocalDateTime, formatMediumDateTime, formatMonthDay, formatTimeOfDay, formatYearMonthDay } from './time.ts'
 export type { TimeFormatOptions } from './time.ts'
 
 /** Combine class parts, dropping empty/undefined entries. */
@@ -96,6 +99,8 @@ export interface SectionProps {
 export interface AppTab {
   /** Stable tab id (the caller's active-tab key). */
   id: string
+  /** The id of this tab's controlled tabpanel, when the page gives it one. */
+  panelId?: string | undefined
   /** The tab's visible label. */
   label: string
   /** An optional attention dot after the label (e.g. "there is something new");
@@ -189,6 +194,7 @@ export function TabBar({ tabs, active, onSelect, className, tools, label, ...res
           type="button"
           {...tab.anchor}
           {...roving.itemProps(tab.id)}
+          {...(tab.panelId === undefined ? {} : { 'aria-controls': tab.panelId })}
           ref={roving.itemRef(tab.id)}
           className={cx(css.tab, tab.id === active && css.tabActive)}
         >

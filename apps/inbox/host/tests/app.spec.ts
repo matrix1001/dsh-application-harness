@@ -5,17 +5,13 @@ import * as InboxPlugin from '../src/index.ts'
 import { InboxApp } from '../src/app.ts'
 import { InboxRepository } from '../src/repository.ts'
 import { DEFAULT_SETTINGS } from '../src/model.ts'
-import type { Entry, InboxDocument, InboxSettings, Source } from '../src/model.ts'
+import type { Entry, EntrySummary, InboxDocument, InboxSettings, Source } from '../src/model.ts'
 import { latestTask, makeEntry, makeSource, mountInbox, ok, seeded, textResponse } from './harness.ts'
 import type { Mounted } from './harness.ts'
 
 /** Wait until `predicate` holds (task settlement is a real asynchronous step). */
 async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (!predicate()) {
-    if (Date.now() >= deadline) throw new Error('waitFor timed out')
-    await new Promise<void>(resolve => { setTimeout(resolve, 2) })
-  }
+  await vi.waitFor(() => { expect(predicate()).toBe(true) }, { timeout: timeoutMs, interval: 5 })
 }
 
 /** Wait for the newest task of the application to settle. */
@@ -30,7 +26,7 @@ async function settled(mounted: Mounted): Promise<ReturnType<typeof latestTask>>
 const REQUIRED_OPS = [
   'addManualLink', 'addSource', 'clearEntries', 'favorite', 'getEntry', 'importOpml', 'listEntries', 'listGroups', 'listSources',
   'markRead', 'markSeen', 'markSourceRead', 'previewSettings', 'reconvertToNote', 'reconvertToTask', 'refresh', 'removeSource',
-  'saveToNote', 'saveToTask', 'setSettings', 'settings', 'updateSource',
+  'saveToNote', 'saveToTask', 'setNeedRead', 'setSettings', 'settings', 'updateSource',
 ]
 
 describe('inbox declaration and row', () => {
@@ -40,9 +36,9 @@ describe('inbox declaration and row', () => {
     expect(declaration).toMatchObject({
       id: 'inbox',
       name: '信息收件箱',
-      version: '0.1.1-dev.0',
+      version: '0.1.2',
       generation: 2,
-      data: { kind: 'unified', namespace: 'inbox', schemaVersion: 2 },
+      data: { kind: 'unified', namespace: 'inbox', schemaVersion: 3 },
       capabilities: ['storage', 'network'],
       calls: [{ app: 'todo', ops: ['createTask'] }, { app: 'notes', ops: ['create'] }],
       events: { 'entry.created': { description: expect.any(String), subscription: 'open' } },
@@ -65,6 +61,7 @@ describe('inbox declaration and row', () => {
     expect(declaration.ops.listGroups?.effect).toBe('read')
     expect(declaration.ops.favorite?.exposure?.ai).toBe('open')
     expect(declaration.ops.addSource?.exposure?.ai).toBe('closed')
+    expect(declaration.ops.setNeedRead?.exposure).toEqual({ ai: 'confirm', peers: 'closed' })
     expect(declaration.ops.updateSource?.exposure?.ai).toBe('closed')
     expect(declaration.ops.removeSource?.exposure?.ai).toBe('closed')
     expect(declaration.ops.importOpml?.exposure?.ai).toBe('closed')
@@ -119,7 +116,7 @@ describe('inbox entries', () => {
     const all = await ok<{ entries: Array<{ id: string }>; total: number; counts: Record<string, number> }>(mounted, 'listEntries')
     expect(all.total).toBe(4)
     expect(all.entries.map(entry => entry.id)).toEqual(['e1', 'e4', 'e3', 'e2'])
-    expect(all.counts).toEqual({ unread: 2, unseen: 3, saved: 1, all: 4 })
+    expect(all.counts).toEqual({ unread: 2, needRead: 2, unseen: 3, saved: 1, all: 4 })
     expect(await ok<unknown>(mounted, 'listEntries', { view: 'saved' })).toMatchObject({ total: 1 })
     expect(await ok<unknown>(mounted, 'listEntries', { unread: true })).toMatchObject({ total: 2 })
     expect(await ok<unknown>(mounted, 'listEntries', { newOnly: true })).toMatchObject({ total: 3 })
@@ -130,7 +127,7 @@ describe('inbox entries', () => {
     expect(await ok<unknown>(mounted, 'listEntries', { view: 'inbox', offset: 1, limit: 2 })).toMatchObject({ total: 4 })
     expect(await mounted.call('listEntries', { view: 'other' })).toMatchObject({ status: 'failed', error: { code: 'app.invalid-args' } })
     expect(await mounted.call('listEntries', { kind: 'other' })).toMatchObject({ status: 'failed', error: { code: 'app.invalid-args' } })
-    expect(await ok<Entry>(mounted, 'getEntry', { id: 'e1' })).toMatchObject({ id: 'e1', content: 'Body one' })
+    expect(await ok<Entry>(mounted, 'getEntry', { id: 'e1' })).toMatchObject({ id: 'e1', content: 'Body one', needRead: true })
     expect(await mounted.call('getEntry', { id: 'missing' })).toMatchObject({ status: 'failed', error: { code: 'app.not-found' } })
     await mounted.dispose()
   })
@@ -147,11 +144,11 @@ describe('inbox entries', () => {
     expect(grouped.total).toBe(4)
     expect(grouped.filteredUnread).toBe(2)
     expect(grouped.totalGroups).toBe(3)
-    expect(grouped.counts).toEqual({ unread: 2, unseen: 3, saved: 1, all: 4 })
-    expect(grouped.groups.map(group => group.sourceId)).toEqual(['s_rss', 's_github', undefined])
+    expect(grouped.counts).toEqual({ unread: 2, needRead: 2, unseen: 3, saved: 1, all: 4 })
+    expect(grouped.groups.map(group => group.sourceId)).toEqual(['s_rss', undefined, 's_github'])
     expect(grouped.groups[0]).toMatchObject({ name: 'Feed One', total: 2, unread: 1, hasMore: false })
     expect(grouped.groups[0]?.entries.map(entry => entry.id)).toEqual(['e1', 'e2'])
-    expect(grouped.groups[2]).toMatchObject({ name: '', total: 1, unread: 1 })
+    expect(grouped.groups[1]).toMatchObject({ name: '', total: 1, unread: 1 })
     const capped = await ok<{ groups: Array<{ entries: Array<{ id: string }>; hasMore: boolean }> }>(mounted, 'listGroups', { perGroup: 1 })
     expect(capped.groups[0]?.entries.map(entry => entry.id)).toEqual(['e1'])
     expect(capped.groups[0]?.hasMore).toBe(true)
@@ -178,10 +175,62 @@ describe('inbox entries', () => {
 
   it('reports per-source unread counts and the newest entry time', async () => {
     const mounted = await mountInbox({ seed: documents() })
-    const listed = await ok<{ sources: Array<Source & { entryCount: number; unreadCount: number; latestAt?: number }> }>(mounted, 'listSources')
+    const listed = await ok<{ sources: Array<Source & { entryCount: number; unreadCount: number; needReadCount: number; latestAt?: number }> }>(mounted, 'listSources')
     const feed = listed.sources.find(source => source.id === 's_rss')!
-    expect(feed).toMatchObject({ entryCount: 2, unreadCount: 1 })
+    expect(feed).toMatchObject({ entryCount: 2, unreadCount: 1, needReadCount: 1 })
     expect(feed.latestAt).toBeGreaterThan(0)
+    await mounted.dispose()
+  })
+
+  it('moves one entry between need-read and browse without changing read state', async () => {
+    const mounted = await mountInbox({ seed: documents() })
+    expect(await ok(mounted, 'setNeedRead', { id: 'e1', needRead: false })).toEqual({ id: 'e1', needRead: false })
+    let all = await ok<{ counts: Record<string, number>; entries: EntrySummary[] }>(mounted, 'listEntries')
+    expect(all.counts).toMatchObject({ unread: 2, needRead: 1 })
+    expect(all.entries.find(entry => entry.id === 'e1')).toMatchObject({ needRead: false })
+    expect(all.entries.find(entry => entry.id === 'e1')?.readAt).toBeUndefined()
+    expect(await ok<{ total: number }>(mounted, 'listEntries', { needRead: true })).toMatchObject({ total: 1 })
+
+    expect(await ok(mounted, 'setNeedRead', { id: 'e1', needRead: null })).toEqual({ id: 'e1', needRead: null })
+    all = await ok<{ counts: Record<string, number>; entries: EntrySummary[] }>(mounted, 'listEntries')
+    expect(all.counts).toMatchObject({ unread: 2, needRead: 2 })
+    expect(all.entries.find(entry => entry.id === 'e1')?.needRead).toBe(true)
+
+    // A read entry stays out of the actionable unread count regardless of the override.
+    expect(await ok(mounted, 'setNeedRead', { id: 'e2', needRead: true })).toEqual({ id: 'e2', needRead: true })
+    all = await ok<{ counts: Record<string, number>; entries: EntrySummary[] }>(mounted, 'listEntries')
+    expect(all.counts).toMatchObject({ unread: 2, needRead: 2 })
+    expect(await mounted.call('setNeedRead', { id: 'missing', needRead: true })).toMatchObject({ status: 'failed', error: { code: 'app.not-found' } })
+    expect(await mounted.call('setNeedRead', { id: 'e1', needRead: 'yes' })).toMatchObject({ status: 'failed', error: { code: 'app.invalid-args' } })
+    await mounted.dispose()
+  })
+
+  it('exposes the effective needRead on the full entry', async () => {
+    const mounted = await mountInbox({ seed: documents() })
+    expect(await ok<Entry>(mounted, 'getEntry', { id: 'e1' })).toMatchObject({ needRead: true })
+    expect(await ok(mounted, 'setNeedRead', { id: 'e1', needRead: false })).toEqual({ id: 'e1', needRead: false })
+    expect(await ok<Entry>(mounted, 'getEntry', { id: 'e1' })).toMatchObject({ needRead: false })
+    expect(await ok(mounted, 'setNeedRead', { id: 'e1', needRead: null })).toEqual({ id: 'e1', needRead: null })
+    expect(await ok<Entry>(mounted, 'getEntry', { id: 'e1' })).toMatchObject({ needRead: true })
+    await mounted.dispose()
+  })
+
+  it('applies a source need-read default to entries without an override', async () => {
+    const mounted = await mountInbox({ seed: documents() })
+    const updated = await ok<Source>(mounted, 'updateSource', {
+      id: 's_rss', expectedVersion: 1, patch: { needRead: false },
+    })
+    expect(updated.needRead).toBe(false)
+    let all = await ok<{ counts: Record<string, number>; entries: EntrySummary[] }>(mounted, 'listEntries')
+    expect(all.counts).toMatchObject({ unread: 2, needRead: 1 })
+    expect(all.entries.find(entry => entry.id === 'e1')?.needRead).toBe(false)
+    const listed = await ok<{ sources: Array<{ id: string; needReadCount: number }> }>(mounted, 'listSources')
+    expect(listed.sources.find(source => source.id === 's_rss')?.needReadCount).toBe(0)
+
+    const created = await ok<Source>(mounted, 'addSource', { kind: 'rss', url: 'https://browse.test/rss', needRead: false })
+    expect(created.needRead).toBe(false)
+    const source = await ok<Source>(mounted, 'addSource', { kind: 'rss', url: 'https://need.test/rss' })
+    expect(source.needRead).toBe(true)
     await mounted.dispose()
   })
 
@@ -709,7 +758,7 @@ describe('inbox settings', () => {
   it('reloads the document after an external write', async () => {
     const mounted = await mountInbox({ seed: seeded({ entries: [makeEntry({ id: 'e1' })] }) })
     const next = seeded({ entries: [makeEntry({ id: 'e2' }), makeEntry({ id: 'e3' })] })
-    await mounted.gated.documents.put('document', next, { schemaVersion: 2 })
+    await mounted.gated.documents.put('document', next, { schemaVersion: 3 })
     await mounted.runtime.reload('inbox')
     expect((await ok<{ total: number }>(mounted, 'listEntries')).total).toBe(2)
     await mounted.dispose()

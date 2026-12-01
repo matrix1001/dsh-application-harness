@@ -99,11 +99,11 @@ class JsonlHistoryStore {
   constructor(private readonly path: string, private readonly report: (problem: string) => void) {}
 
   async load(): Promise<readonly HistoryRecord[]> {
-    const current = await readJsonl(this.path, recordOf, this.report, 'history')
+    const current = await readJsonl(this.path, recordOf, this.report, 'history', HISTORY_WINDOW)
     let records = current.records
     let bad = current.bad
     if (records.length < HISTORY_WINDOW) {
-      const older = await readJsonl(`${this.path}.1`, recordOf, this.report, 'history')
+      const older = await readJsonl(`${this.path}.1`, recordOf, this.report, 'history', HISTORY_WINDOW)
       records = [...older.records, ...records]
       bad += older.bad
     }
@@ -117,7 +117,7 @@ class JsonlHistoryStore {
   append(records: readonly HistoryRecord[]): Promise<void> {
     const text = records.map(record => JSON.stringify(record)).join('\n') + '\n'
     const run = async (): Promise<void> => {
-      await appendRotated(this.path, text, HISTORY_FILE_LIMIT)
+      await appendRotated(this.path, text, HISTORY_FILE_LIMIT, { report: this.report, label: 'history' })
     }
     const attempt = this.chain.then(run, run)
     this.chain = attempt.catch(() => undefined)

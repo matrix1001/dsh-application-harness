@@ -51,23 +51,25 @@ import { createDelegation, type DelegationService } from './delegation.ts'
 import { ApplicationsShell, type ApplicationsRemote } from './shell.ts'
 import { ApplicationsArea, type ApplicationsAreaInjected } from './ApplicationsArea.tsx'
 import { APP_HTTP_NAMESPACE, type NetworkProxySection } from './NetworkSettings.tsx'
+import type { AreaSettingsRemote } from './AreaSettings.tsx'
+import { capturePage } from './screenshot.ts'
 import { ApplicationsIcon } from './ApplicationsIcon.tsx'
 import { ApplicationsRailBadge } from './rail.tsx'
 import { SessionRowMarker } from './session-marker.tsx'
 import { TurnScopeControl } from './turn-scope.tsx'
 import { ApplicationsPlaceholder } from './placeholder.tsx'
-import { composerPlaceholder } from './model.ts'
+import { composerPlaceholder, displayName } from './model.ts'
 import { createPageContext } from './page-context.ts'
 import { createAppNavigation } from './navigation.ts'
 import type { AppNavigation } from './navigation.ts'
 import { createPageSource } from './page-source.ts'
 import { createApplicationSource } from './application-source.ts'
 import { ConversationPanel, type ApplicationsConversationInjected } from './ApplicationsConversation.tsx'
-import { createAppConversation, type AppConversationPage, type AppConversationSessions, type AppConversationService, type AppConversationWorkspaces } from './app-conversation.ts'
+import { createAppConversation, readWorkspaceArchive, readWorkspaceGroups, type AppConversationPage, type AppConversationSessions, type AppConversationService, type AppConversationWorkspaces } from './app-conversation.ts'
 import { createDevelopmentSession } from './development.ts'
 import type { ConversationSession } from './conversation-session.ts'
 import { en, NS, zh, type ApplicationsKey } from './locales.ts'
-import type { ApplicationViewProps, ApplicationViewportFace, ApplicationViewRegistry, PageContextInput, PageContextService } from './contract.ts'
+import type { ApplicationViewData, ApplicationViewProps, ApplicationViewportFace, ApplicationViewRegistry, PageContextInput, PageContextService } from './contract.ts'
 import type { JsonValue } from '@matrix1001/dsh-application-harness-host-bridge/client'
 
 // The shared contract of this package's browser API: the shapes another
@@ -88,7 +90,7 @@ export { APPLICATION_PANEL_KEY } from './panel-key.ts'
 export type { ApplicationPreferences } from './preferences.ts'
 export type { ApplicationsKey } from './locales.ts'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** The applications area and rail entry copy. */
     applications: ApplicationsKey
@@ -185,23 +187,34 @@ function bindPanel(
   appConversationTargets: () => readonly { readonly workspaceId: string; readonly sessionId: string }[],
   createAppConversation: () => Promise<ConversationSession>,
   selectAppConversation: (sessionId: string) => Promise<ConversationSession | undefined>,
-  setupAppConversation: (path: string) => Promise<ConversationSession>,
-  createDevelopmentSession: (appId: string, path: string) => Promise<string>,
+  setupAppConversation: () => Promise<ConversationSession>,
+  createDevelopmentSession: (appId: string) => Promise<string>,
+  archiveDevelopmentSession: (sessionId: string) => Promise<void>,
   developmentTargets: (appId: string) => readonly { readonly appId: string; readonly sessionId: string }[],
+  developmentSourceRoot: (appId: string) => Promise<string | undefined>,
+  hasDevelopmentSessions: () => boolean,
   selectDevelopmentSession: (sessionId: string) => Promise<string | undefined>,
   retainDevelopmentSession: (sessionId: string) => Promise<ConversationSession | undefined>,
-  retainNormalSession: (sessionId: string) => Promise<ConversationSession | undefined>,
   sessionTitle: (sessionId: string) => string | undefined,
-  normalSessions: () => readonly { readonly sessionId: string; readonly title?: string }[],
-  suggestedAppConversationPath: () => Promise<string | undefined>,
-  pickAppConversationFolder: () => Promise<string | undefined>,
   setAppConversationContextEnabled: (enabled: boolean, sessionId?: string) => Promise<void>,
   setPageContextSession: (sessionId: string | undefined) => void,
   pageSessionIds: () => readonly string[],
   subscribeChanges: (appId: string, listener: () => void) => () => void,
   shareDraft: (draftId: string, fields?: readonly string[]) => Promise<boolean>,
   revokeDraft: (draftId: string) => Promise<boolean>,
+  currentPageId: () => string | undefined,
+  areaSettings: AreaSettingsRemote,
 ): void {
+  // A page keys its mount read on the call face, so each application gets ONE
+  // stable function that reads the current page id at call time.
+  const pageCallFaces = new Map<string, ApplicationViewData['call']>()
+  const pageCallFace = (appId: string): ApplicationViewData['call'] => {
+    const existing = pageCallFaces.get(appId)
+    if (existing !== undefined) return existing
+    const face: ApplicationViewData['call'] = (op, args, requestId) => shell.call(appId, op, args, requestId, appId, currentPageId())
+    pageCallFaces.set(appId, face)
+    return face
+  }
   // One reporting face per application, stable for the panel's life: a page
   // keys an effect on it (report once per view, not once per repaint).
   const viewportFaces = new Map<string, ApplicationViewportFace>()
@@ -238,6 +251,16 @@ function bindPanel(
   }), 'applications: page close')
   ctx.effect(() => shell.onPageCommand(async (command) => {
     if (!pageSessionIds().includes(command.sessionId)) return undefined
+    if (command.action === 'screenshot') {
+      const host = document.querySelector('[data-app-view-host]')
+      if (!(host instanceof HTMLElement)) return { accepted: false, error: 'no visible application page' }
+      try {
+        const captured = await capturePage(host)
+        return { accepted: true, result: captured as unknown as JsonValue }
+      } catch (cause) {
+        return { accepted: false, error: cause instanceof Error ? cause.message : String(cause) }
+      }
+    }
     if (command.action === 'draft-read') {
       const handler = draftReadHandlers.get(command.appId)?.values().next().value
       if (handler === undefined) return false
@@ -333,27 +356,28 @@ function bindPanel(
       // when the settings client is mounted, so the management page hides the
       // area-level setting in deployments that carry no settings surface.
       networkProxy: () => ctx.get('configForms')?.get<NetworkProxySection>(APP_HTTP_NAMESPACE),
+      areaSettings,
       openAppConversation,
       appConversationTargets,
       createAppConversation,
       selectAppConversation,
       setupAppConversation,
       createDevelopmentSession,
+      archiveDevelopmentSession,
       developmentTargets,
+      developmentSourceRoot,
+      hasDevelopmentSessions,
       selectDevelopmentSession,
       retainDevelopmentSession,
-      retainNormalSession,
       consumeDock: () => { dock.consume() },
       sessionTitle,
-      normalSessions,
       openSession: (sessionId) => {
         const workspace = ctx.get('uiWorkspace') as { openSession?: (id: string) => void } | undefined
         workspace?.openSession?.(sessionId)
       },
-      suggestedAppConversationPath,
-      pickAppConversationFolder,
       setAppConversationContextEnabled,
       setPageContextSession,
+      currentPageId,
       subscribeChanges,
       loadTasks: () => { void shell.loadTasks() },
       openManage: (request) => { manage.open(request) },
@@ -375,6 +399,7 @@ function bindPanel(
         const route = navigation.state.getSnapshot().route
         return {
         ...shell.viewProps(appId),
+        call: pageCallFace(appId),
         pageContext: pageContextFace(appId),
         pageActions: pageActionFace(appId),
         drafts: draftFace(appId),
@@ -389,6 +414,10 @@ function bindPanel(
         /* v8 ignore next -- the leave-guard registration is exercised through the views */
         registerLeaveGuard: (guard) => navigation.registerGuard(appId, guard),
         viewport: viewportFace(appId),
+        applicationName: (id: string) => {
+          const known = shell.state.getSnapshot().apps?.find(candidate => candidate.id === id)
+          return known === undefined ? undefined : displayName(known, views.views().get(id))
+        },
         // The application's own way into its management page — the permission
         // tab it may open is where the human decides, and the callback cannot
         // name another application (it is bound here).
@@ -404,6 +433,7 @@ function bindPanel(
       }),
       loadHistory: (appId) => { void shell.loadHistory(appId) },
       loadDataInfo: (appId) => shell.dataInfo(appId),
+      compactData: () => shell.dataCompact(),
       restorePreview: (appId, backupPath) => shell.restorePreview(appId, backupPath),
       restoreData: (appId, planId, requestId) => shell.restoreData(appId, planId, requestId),
       exportData: (appId) => shell.dataExport(appId),
@@ -565,16 +595,16 @@ export async function apply(ctx: Context): Promise<() => Promise<void>> {
   // the application operations to this Agent only.
   let appConversation: AppConversationService | undefined
   const appConversationTargets = (): readonly { readonly workspaceId: string; readonly sessionId: string }[] => appConversation?.targets() ?? []
-  let createDevelopment: ((appId: string, path: string) => Promise<string>) | undefined
+  let createDevelopment: ((appId: string) => Promise<string>) | undefined
   let selectDevelopment: ((sessionId: string) => Promise<string | undefined>) | undefined
   let retainDevelopment: ((sessionId: string) => Promise<ConversationSession | undefined>) | undefined
-  let retainNormal: ((sessionId: string) => Promise<ConversationSession | undefined>) | undefined
   let titleOf: ((sessionId: string) => string | undefined) | undefined
-  let normalChoices: (() => readonly { readonly sessionId: string; readonly title?: string }[]) | undefined
   let archivedSessionIds: () => readonly string[] = () => []
   let developmentSessionId: string | undefined
   /** The dock's displayed Session: only it carries page context. */
   let pageContextSessionId: string | undefined
+  /** Host-assigned page ids of the development Sessions this client reported. */
+  const developmentPageIds = new Map<string, string>()
   /** The development Session whose page context this client last reported. */
   let shownDevelopmentSessionId: string | undefined
   /** Sessions whose page-context attachment the human turned off. */
@@ -606,14 +636,29 @@ export async function apply(ctx: Context): Promise<() => Promise<void>> {
       const boundApp = preferences.getSnapshot().developmentSessions?.find(entry => entry.sessionId === developmentSessionId)?.appId
       const visible = pageContextSessionId === developmentSessionId && !pageContextDisabled.has(developmentSessionId)
       const developmentPage = visible && page !== undefined && page.appId === boundApp ? page : undefined
+      const developmentSession = developmentSessionId
       /* v8 ignore next -- a page-context transport failure is best effort; the next report retries */
-      void opened.remote.setAppConversationContext(developmentSessionId, developmentPage as JsonValue | undefined ?? null).catch(() => {})
+      void opened.remote.setAppConversationContext(developmentSession, developmentPage as JsonValue | undefined ?? null)
+        .then((result) => {
+          if (!result.ok) return
+          if (result.value === null) developmentPageIds.delete(developmentSession)
+          else developmentPageIds.set(developmentSession, result.value)
+        })
+        .catch(() => {})
     }
   }
   /** Clear one development Session's host page pointer (best effort). */
   const clearDevelopmentContext = (sessionId: string): void => {
+    developmentPageIds.delete(sessionId)
     /* v8 ignore next -- a page-context transport failure is best effort; the next report retries */
     void opened.remote.setAppConversationContext(sessionId, null).catch(() => {})
+  }
+  /** The page id of the page the dock currently displays, for a page-bound call. */
+  const currentPageId = (): string | undefined => {
+    const sessionId = pageContextSessionId
+    if (sessionId === undefined) return undefined
+    if (appConversation?.target()?.sessionId === sessionId) return appConversation.pageId(sessionId)
+    return developmentPageIds.get(sessionId)
   }
   /** Display one development Session and drop the previous development pointer. */
   const displayDevelopmentSession = (sessionId: string): void => {
@@ -634,23 +679,35 @@ export async function apply(ctx: Context): Promise<() => Promise<void>> {
   ctx.inject(['sessions', 'workspaces'], (scope) => {
     const sessions = scope.get('sessions') as unknown as AppConversationSessions
     const workspaces = scope.get('workspaces') as unknown as AppConversationWorkspaces
-    archivedSessionIds = () => sessionRows(sessions)?.archivedSessionIds ?? []
+    archivedSessionIds = () => [...(readWorkspaceArchive(workspaces) ?? [])]
     appConversation = createAppConversation({
       sessions,
       workspaces,
       remote: opened.remote,
       preferences,
     })
-    createDevelopment = async (appId, path) => {
-      const sessionId = await createDevelopmentSession({ sessions, workspaces, remote: opened.remote }, appId, path)
+    createDevelopment = async (appId) => {
+      // The source root is the application's own directory in this checkout,
+      // derived by the host. It is never a human choice: a development Session
+      // is scoped to one application, and its file boundary is that directory.
+      const source = await opened.remote.developmentSourceRoot?.(appId)
+      if (source === undefined || !source.ok || source.value === undefined) {
+        throw new Error(`the source of application "${appId}" is not in this checkout`)
+      }
+      const sessionId = await createDevelopmentSession({ sessions, workspaces }, appId, source.value)
       const snapshot = preferences.getSnapshot()
       /* v8 ignore next 4 -- the panel's create flow persists this mapping */
       preferences.set({
         ...snapshot,
-        developmentSessions: [...(snapshot.developmentSessions ?? []).filter(entry => entry.sessionId !== sessionId), { appId, sessionId }],
+        developmentSessions: [
+          ...(snapshot.developmentSessions ?? []).filter(entry => entry.sessionId !== sessionId),
+          { appId, sessionId, usedAt: Date.now() },
+        ],
       })
+      // The dialog has not shown this Session yet: remember it, but leave the
+      // page pointer on whatever the dock currently displays. Opening the
+      // Session (selectDevelopment/retain) is what moves the pointer.
       developmentSessionId = sessionId
-      displayDevelopmentSession(sessionId)
       return sessionId
     }
     selectDevelopment = async (sessionId) => {
@@ -659,6 +716,16 @@ export async function apply(ctx: Context): Promise<() => Promise<void>> {
       // leak one reference (and its event window) per selection.
       developmentSessionId = sessionId
       displayDevelopmentSession(sessionId)
+      // Remember recency so the creation dialog lists the Session a person
+      // actually returns to first.
+      const snapshot = preferences.getSnapshot()
+      const list = snapshot.developmentSessions ?? []
+      if (list.some(entry => entry.sessionId === sessionId)) {
+        preferences.set({
+          ...snapshot,
+          developmentSessions: list.map(entry => entry.sessionId === sessionId ? { ...entry, usedAt: Date.now() } : entry),
+        })
+      }
       return sessionId
     }
     retainDevelopment = async (sessionId) => {
@@ -667,48 +734,44 @@ export async function apply(ctx: Context): Promise<() => Promise<void>> {
       displayDevelopmentSession(sessionId)
       return reference
     }
-    retainNormal = async (sessionId) => sessions.retain(sessionId, { source: 'applicationHarnessDock', facets: { conversation: true } })
     titleOf = (sessionId) => sessionRows(sessions)?.byId[sessionId]?.title
-    normalChoices = () => {
-      const rows = sessionRows(sessions)?.byId ?? {}
-      const appIds = new Set(appConversationTargets().map(target => target.sessionId))
-      const devIds = new Set((preferences.getSnapshot().developmentSessions ?? []).map(entry => entry.sessionId))
-      const archived = new Set(sessionRows(sessions)?.archivedSessionIds ?? [])
-      return Object.entries(rows)
-        .filter(([sessionId]) => !appIds.has(sessionId) && !devIds.has(sessionId) && !archived.has(sessionId))
-        .map(([sessionId, row]) => ({ sessionId, ...(row.title === undefined ? {} : { title: row.title }) }))
-    }
-    /** Merge the host's authoritative development bindings into the browser mapping. */
+    /**
+     * Merge the host's authoritative development bindings into the browser
+     * mapping. Liveness is read from the Workspace registry — every Workspace,
+     * not only the one the area currently displays — because a development
+     * Session works in the human-chosen source Workspace while the area is
+     * displayed in its own one. A Session that is accounted nowhere and not
+     * archived is the only one the host binding may be cleared for.
+     */
     const reconcileDevelopment = async (): Promise<void> => {
-      /* v8 ignore next -- a deployment without the host bridge has no list to merge */
-      const result = opened.remote.developmentBindings === undefined
-        ? undefined
-        : await opened.remote.developmentBindings().catch(() => ({ ok: false as const }))
-      if (result !== undefined && !result.ok) return
-      /* v8 ignore next -- the failure path above already returned; a missing list is the only absent case */
-      const host = result?.ok === true ? result.value : []
-      const rows = sessionRows(sessions)
-      const live = rows === undefined ? undefined : new Set(Object.keys(rows.byId))
-      const archived = new Set(rows?.archivedSessionIds ?? [])
-      const current = preferences.getSnapshot().developmentSessions ?? []
-      const merged = host.filter(entry => live === undefined || live.has(entry.sessionId))
-      for (const entry of current) {
-        if (merged.some(candidate => candidate.sessionId === entry.sessionId)) continue
-        merged.push(entry)
+      if (opened.remote.appAreaSessions === undefined) return
+      const result = await opened.remote.appAreaSessions().catch(() => ({ ok: false as const }))
+      if (!result.ok) return
+      const groups = readWorkspaceGroups(workspaces)
+      // A pending registry cannot prove a Session gone; wait for the next update.
+      if (groups === undefined || !groups.ready) return
+      const alive = (sessionId: string): boolean => groups.sessions.has(sessionId) || groups.archived.has(sessionId)
+      const previous = (preferences.getSnapshot().developmentSessions ?? []).filter(entry => alive(entry.sessionId))
+      const byId = new Map(previous.map(entry => [entry.sessionId, entry]))
+      for (const entry of result.value.development) {
+        const known = byId.get(entry.sessionId)
+        byId.set(entry.sessionId, known === undefined ? entry : { ...entry, ...(known.usedAt === undefined ? {} : { usedAt: known.usedAt }) })
       }
-      preferences.set({ ...preferences.getSnapshot(), developmentSessions: merged })
-      if (live === undefined) return
-      for (const entry of host) {
-        /* v8 ignore next -- only a host binding whose Session is gone needs cleaning */
-        if (live.has(entry.sessionId) || archived.has(entry.sessionId) || typeof opened.remote.clearDevelopmentSession !== 'function') continue
-        /* v8 ignore next -- cleanup is best effort; the next mount retries */
-        try { await opened.remote.clearDevelopmentSession(entry.sessionId) } catch { /* best effort */ }
-      }
+      preferences.set({ ...preferences.getSnapshot(), developmentSessions: [...byId.values()] })
     }
+    let reconcileQueue: Promise<void> = Promise.resolve()
+    /** Serialize reconciliation; Workspace updates arrive in bursts. */
+    const queueReconcile = (): void => {
+      reconcileQueue = reconcileQueue.then(reconcileDevelopment).catch(() => {})
+    }
+    const stopWorkspaceWatch = workspaces.list?.subscribe?.(() => { queueReconcile() })
     void appConversation?.reconcile().catch(() => {})
-    void reconcileDevelopment().catch(() => {})
+    queueReconcile()
     reportPage()
-    return () => { appConversation = undefined; createDevelopment = undefined; selectDevelopment = undefined; retainDevelopment = undefined; retainNormal = undefined; titleOf = undefined; normalChoices = undefined; archivedSessionIds = () => [] }
+    return () => {
+      stopWorkspaceWatch?.()
+      appConversation = undefined; createDevelopment = undefined; selectDevelopment = undefined; retainDevelopment = undefined; titleOf = undefined; archivedSessionIds = () => []
+    }
   })
   // The application area's dedicated conversation follows the page on screen:
   // the browser reports the same pointer the pane's chip shows, and the host
@@ -736,18 +799,41 @@ export async function apply(ctx: Context): Promise<() => Promise<void>> {
     name: 'applications.conversation',
     inject: () => applicationsConversationInjected,
   }, ConversationPanel))
-  const pickAppConversationFolder = async (): Promise<string | undefined> => {
-    const picker = ctx.get('remote.directoryPicker') as {
-      pick(): Promise<{ readonly ok: true; readonly value: string | null } | { readonly ok: false }>
-    } | undefined
-    if (picker === undefined) return undefined
-    try {
-      const result = await picker.pick()
-      return result.ok && typeof result.value === 'string' ? result.value : undefined
-    } catch {
-      return undefined
-    }
+  const areaSettings: AreaSettingsRemote = {
+    load: async () => {
+      const result = await opened.remote.applicationSettings()
+      if (!result.ok) throw new Error('the application settings could not be read')
+      return result.value
+    },
+    setConversationWorkspace: async (path) => {
+      const result = await opened.remote.setConversationWorkspace(path)
+      if (!result.ok) throw new Error('the conversation directory could not be saved')
+      return result.value
+    },
+    setScreenshotAllowed: async (allowed) => {
+      const result = await opened.remote.setScreenshotAllowed(allowed)
+      if (!result.ok) throw new Error('the screenshot setting could not be saved')
+      return result.value
+    },
   }
+  /**
+   * Archive one development Session: the platform hides it from every list
+   * while keeping it restorable. The browser drops its page-scoped state but
+   * keeps the mapping, because unarchiving must bring the tab back.
+   * @param sessionId - the development Session to archive.
+   */
+  const archiveDevelopment = async (sessionId: string): Promise<void> => {
+    const service = ctx.get('workspaces') as unknown as AppConversationWorkspaces | undefined
+    const archive = service?.archiveSession
+    if (service === undefined || archive === undefined) throw new Error('archiving is unavailable in this deployment')
+    await archive.call(service, sessionId)
+    pageContextDisabled.delete(sessionId)
+    clearDevelopmentContext(sessionId)
+    if (developmentSessionId === sessionId) developmentSessionId = undefined
+    if (shownDevelopmentSessionId === sessionId) shownDevelopmentSessionId = undefined
+    if (pageContextSessionId === sessionId) pageContextSessionId = undefined
+  }
+
   bindPanel(ctx, applicationsConversationInjected, shell, views, preferences, pageContext, viewport, navigation, manage, dock, delegation,
     async () => await appConversation?.open(),
     appConversationTargets,
@@ -755,27 +841,28 @@ export async function apply(ctx: Context): Promise<() => Promise<void>> {
     async () => await appConversation!.create(),
     /* v8 ignore next -- panel-only selection action */
     async sessionId => await appConversation?.select(sessionId),
-    async path => await appConversation!.setup(path),
-    async (appId, path) => {
+    async () => await appConversation!.setup(),
+    async appId => {
       /* v8 ignore next -- the inject face exists only after the Session/Workspace services are ready */
       if (createDevelopment === undefined) throw new Error('development sessions are unavailable')
-      return await createDevelopment(appId, path)
+      return await createDevelopment(appId)
     },
+    archiveDevelopment,
     appId => {
       const archived = new Set(archivedSessionIds())
       return (preferences.getSnapshot().developmentSessions ?? []).filter(entry => entry.appId === appId && !archived.has(entry.sessionId))
     },
+    async appId => {
+      const result = await opened.remote.developmentSourceRoot?.(appId)
+      return result?.ok === true ? result.value : undefined
+    },
+    () => {
+      const archived = new Set(archivedSessionIds())
+      return (preferences.getSnapshot().developmentSessions ?? []).some(entry => !archived.has(entry.sessionId))
+    },
     async sessionId => await selectDevelopment?.(sessionId),
     async sessionId => await retainDevelopment?.(sessionId),
-    async sessionId => await retainNormal?.(sessionId),
     sessionId => titleOf?.(sessionId),
-    () => normalChoices?.() ?? [],
-    async () => {
-      const result = await opened.remote.suggestedAppConversationPath()
-      /* v8 ignore next -- the generated host method answers with a string; a failed transport rejects, not returns false */
-      return result.ok ? result.value : undefined
-    },
-    pickAppConversationFolder,
     async (enabled, sessionId) => {
       /* v8 ignore next -- the chip always names its Session; the fallback is for older callers */
       const target = sessionId ?? appConversation?.target()?.sessionId
@@ -791,7 +878,9 @@ export async function apply(ctx: Context): Promise<() => Promise<void>> {
       reportPage()
     },
     (sessionId) => displayContextSession(sessionId),
-    () => [appConversation?.target()?.sessionId, developmentSessionId].filter((id): id is string => id !== undefined),
+    // Command ownership follows the DISPLAYED development Session, not one that
+    // was merely created or selected in a dialog.
+    () => [appConversation?.target()?.sessionId, shownDevelopmentSessionId].filter((id): id is string => id !== undefined),
     (appId, listener) => shell.onChanged(appId, listener),
     async (draftId, fields) => {
       const sessionId = appConversation?.target()?.sessionId
@@ -804,7 +893,9 @@ export async function apply(ctx: Context): Promise<() => Promise<void>> {
       if (sessionId === undefined || typeof opened.remote.revokeDraftShare !== 'function') return false
       const result = await opened.remote.revokeDraftShare(sessionId, draftId)
       return result.ok && result.value
-    })
+    },
+    currentPageId,
+    areaSettings)
   // The trailing badge needs live state, and the platform's trailing slot
   // declaration carries no business inject face: contribute one root hook.
   ctx.slots.provideRoot({ hooks: { applicationsRail: shell.state, applicationsPreferences: preferences } })
@@ -851,11 +942,9 @@ export async function apply(ctx: Context): Promise<() => Promise<void>> {
     const sessionId = slotProps.sessionId
     const appConversation = appConversationTargets().some(target => target.sessionId === sessionId)
     const development = (preferences.getSnapshot().developmentSessions ?? []).find(entry => entry.sessionId === sessionId)
-    const kind: import('./dock.ts').DockTabKind = appConversation ? 'app-conversation' : development !== undefined ? 'development' : 'normal'
-    // A normal Session does not belong to the app area; it can still be opened
-    // from the dock's add menu. Only the app's own conversations and
-    // development Sessions get the header bridge.
-    if (kind === 'normal') return null
+    const kind: import('./dock.ts').DockTabKind | undefined = appConversation ? 'app-conversation' : development !== undefined ? 'development' : undefined
+    // An ordinary Session does not belong to the app area and gets no header bridge.
+    if (kind === undefined) return null
     return OpenInAreaAction({
       sessionId,
       kind,

@@ -1,6 +1,6 @@
 /** The localized app-conversation setup error: map the host's stable reason, never echo it raw. */
 import { describe, expect, it } from 'vitest'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { setupErrorMessage } from '../src/client/ApplicationsArea.tsx'
 
 const t = ((key: string): string => key) as TranslateNS<'applications'>

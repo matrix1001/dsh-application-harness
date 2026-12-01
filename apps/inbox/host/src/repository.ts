@@ -9,7 +9,7 @@
 
 import { AppError } from '@matrix1001/dsh-application-harness-runtime'
 import type { DocumentWriteOptions, StoredDocument } from '@matrix1001/dsh-application-harness-store/sqlite-store'
-import { emptyDocument, INBOX_SCHEMA_VERSION } from './model.ts'
+import { emptyDocument, INBOX_SCHEMA_VERSION, migrateInboxDocument } from './model.ts'
 import type { InboxDocument } from './model.ts'
 
 /** The document scope this application owns. */
@@ -25,17 +25,6 @@ export interface InboxStorePort {
     get<T = unknown>(scope: string): Promise<StoredDocument<T> | undefined>
     put<T>(scope: string, value: T, options?: DocumentWriteOptions): Promise<StoredDocument<T>>
   }
-}
-
-/** Whether one untrusted value is a document this application can read. */
-function isDocument(value: unknown): value is InboxDocument {
-  if (typeof value !== 'object' || value === null) return false
-  const document = value as Partial<InboxDocument>
-  return document.schemaVersion === INBOX_SCHEMA_VERSION
-    && Array.isArray(document.sources)
-    && Array.isArray(document.entries)
-    && typeof document.settings === 'object'
-    && document.settings !== null
 }
 
 /** The inbox document repository. */
@@ -62,8 +51,9 @@ export class InboxRepository {
       this.loaded = true
       return
     }
-    if (!isDocument(stored.value)) throw new AppError('storage-corrupt', 'inbox: unsupported or malformed document')
-    this.document = stored.value
+    const migrated = migrateInboxDocument(stored.value)
+    if (migrated === undefined) throw new AppError('storage-corrupt', 'inbox: unsupported or malformed document')
+    this.document = migrated
     this.revision = stored.revision
     this.loaded = true
   }

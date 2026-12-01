@@ -21,7 +21,8 @@
 | `OperationDeclaration` | [runtime/src/types.ts](../packages/application/runtime/src/types.ts) | 一个操作：参数与结果 Schema、读写语义、开放设置、执行函数 |
 | `defineOperation` | [runtime/src/define.ts](../packages/application/runtime/src/define.ts) | 声明操作，并让参数与返回值类型来自同一份 Schema |
 | `AppContext` / `OperationContext` | [runtime/src/types.ts](../packages/application/runtime/src/types.ts) | 应用级与调用级上下文：能力门、取消信号、任务、事件与委托；store 由 `mountApplication` 工厂注入 |
-| `CallOutcome` / `OutcomeError` | [runtime/src/types.ts](../packages/application/runtime/src/types.ts) | 统一调用结果：成功带 `result`，其余状态带 `error` |
+| `CallOutcome` / `OutcomeError` | [runtime/src/types.ts](../packages/application/runtime/src/types.ts) | 统一调用结果：成功带 `result`，其余状态带 `error`；`unknown` 为保留态 |
+| `InteractionContext` | [runtime/src/types.ts](../packages/application/runtime/src/types.ts) | 一次调用的交互上下文：`session`/`page`/`none`，只决定确认由谁承载，不是权限 |
 | `TaskHandle` | [runtime/src/types.ts](../packages/application/runtime/src/types.ts) | 后台任务句柄：`taskId` 与 `done`；状态、进度与归属见 `TaskSnapshot`，取消结果见 `TaskCancelResult` |
 | `ProcessDeclaration` / `ProcessAccess` | [runtime/src/types.ts](../packages/application/runtime/src/types.ts) | 应用声明的进程命令清单与应用侧 `ctx.process.run` 入口 |
 | `GatedStore` | [store/src/gated.ts](../packages/application/store/src/gated.ts) | 按应用绑定、每次使用都检查 `storage` 能力的存储接口 |
@@ -41,7 +42,7 @@
 | 目标与操作 | `platform.unknown-app`、`platform.unknown-op`、`platform.invalid-args`、`platform.not-open-to-caller`、`platform.denied`、`platform.confirmation-unavailable`、`platform.stopping`、`platform.unavailable` |
 | 调用链 | `platform.call-cycle`、`platform.call-depth` |
 | 终止 | `platform.cancelled`、`platform.execution-failed`、`platform.invalid-result` |
-| 页面与草稿 | `platform.page-unavailable`、`platform.stale-snapshot`、`platform.action-not-allowed`、`platform.draft-not-shared`、`platform.draft-scope`、`platform.draft-conflict`、`platform.draft-invalid` |
+| 页面与草稿 | `platform.page-unavailable`、`platform.stale-snapshot`、`platform.action-not-allowed`、`platform.draft-not-shared`、`platform.draft-scope`、`platform.draft-conflict`、`platform.draft-invalid`、`platform.screenshot-unavailable` |
 | 页面调用边界 | `platform.cross-app-page`（客户端 shell 拒绝，不进入宿主） |
 | 对象引用 | `platform.object-invalid-ref`、`platform.object-unknown-app`、`platform.object-unknown-type`、`platform.object-invalid-resolution`（解析失败以 `{ ok: false, error }` 返回，不是一次 `Outcome`） |
 | 模型入口 | `platform.model-unavailable`、`platform.model-failed`、`platform.model-invalid-output`、`platform.model-limit-exceeded`（模型端口抛出的稳定错误，见[平台能力](architecture/5-平台能力.md#平台统一模型接口)） |
@@ -70,7 +71,8 @@
 | `platform.health-failed` | 健康检查返回 `unhealthy`，实例停止，`activation` 保持用户设置 |
 | `platform.stop-incomplete` | 停止预算耗尽或清理未完成，`runtime=stopping` |
 | `platform.updating` | 维护/更新窗口，运行实例保持 `ready + health=degraded` |
-| `platform.unavailable` | 目标设计中的“平台无法加载或运行”；当前没有设置该 reason 的路径，不要依赖 |
+
+`platform.unavailable` 只作为调用拒绝码，不作为生命周期原因；平台加载或兼容失败按 `platform.start-failed` 记录。
 
 应用业务错误统一为 `app.<code>`。本表列出框架产生的码，不穷举应用自定义业务码；自定义码由应用定义并在其声明或文档中说明。目标设计里出现过的 `invalid-input`、`unknown-operation`、`starting`、`updating`（作为拒绝码）、`connection-lost`、`call-chain-limit` 目前不是实际产生的码，实现稳定前不要依赖这些名字。`unknown` 状态当前也没有产生路径。
 
@@ -83,8 +85,7 @@
 | `grants.json` | 长期能力与事件授权；旧版 operation grant 视为损坏，整表拒绝 | 拒绝使用无法确认的授权 |
 | `policies.json` | 用户操作策略 | 按无法确认策略处理，不覆盖原文件 |
 | `activation.json` | 用户启用状态 | 损坏时报告故障、保持所有应用停用（失败关闭）并保留原文件；应用区显示全局提示，修复文件后重启或在应用区显式启用（显式写入即修复）恢复 |
-| `app-conversation.json` | 应用区会话绑定 | 报告故障，按无绑定处理 |
-| `development.json` | 开发会话绑定 | 报告故障，按无绑定处理 |
+| `settings.json` | 应用区设置（会话目录、截图开关） | 报告故障；截图失败关闭，目录回退默认 |
 | `onboarding.json` | 首次授权提示是否已展示 | 可再次显示提示，不改变授权；损坏时保存失败，需修复原文件 |
 | `model-selections.json` | 每应用固定模型 | 报告故障，回退平台默认路由 |
 | `model-limits.json` | 应用模型限额 | 报告故障，按默认限额处理 |
@@ -95,7 +96,8 @@
 | `app-data.sqlite` | 统一业务数据 | 失败关闭，不能当空库覆盖 |
 | `notes/attachments/` | 笔记应用自有附件字节 | 由应用自身处理；整库备份不含字节，附件备份走笔记导出 |
 
-表内除 `app-data.sqlite` 与 `notes/attachments/` 外，都是宿主状态或控制面。业务数据和授予/委托/模型路由等状态读取失败关闭：文件不存在按首次运行处理，存在但读不懂时保留原文件，后续保存必须失败；activation、development 和 conversation 的显式修复路径可以在保留诊断后重写原文件，onboarding 的失败读取按空记录显示但不会覆盖原文件。
+表内除 `app-data.sqlite` 与 `notes/attachments/` 外，都是宿主状态或控制面。业务数据和授予/委托/模型路由等状态读取失败关闭：文件不存在按首次运行处理，存在但读不懂时保留原文件，后续保存必须失败；activation 的显式修复路径可以在保留诊断后重写原文件，onboarding 的失败读取按空记录显示但不会覆盖原文件。
+旧版的 `app-conversation.json` 与 `development.json` 不再读取，可直接删除；会话用途由当前工作目录推导。
 
 ## 包与部署
 

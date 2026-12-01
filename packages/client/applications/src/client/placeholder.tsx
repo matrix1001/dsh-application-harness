@@ -7,7 +7,7 @@
  * @module @matrix1001/dsh-application-harness-client-applications/client/placeholder
  */
 import type { ReactNode } from 'react'
-import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 // Type-only: the conversation's input-placeholder SlotMap row (the owner share).
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 

@@ -16,6 +16,8 @@ async function nextFrame(stream: AsyncIterator<WatchEvent>): Promise<WatchEvent>
   return result.value
 }
 
+const page = { kind: 'page', clientId: 'peer-1', pageId: 'page-1' } as const
+
 describe('the watch stream', () => {
   it('carries startup, availability, stop and removal without a business change', async () => {
     const { runtime, bridge, dispose } = await host()
@@ -61,7 +63,7 @@ describe('the watch stream', () => {
 
     // A confirmation asked outside any session rides the same stream, and the
     // answer that ends it does too.
-    const call = runtime.call({ kind: 'ai' }, 'secret-app', 'secret', {})
+    const call = runtime.call({ kind: 'ai' }, 'secret-app', 'secret', {}, undefined, undefined, undefined, page)
     await waitFor(() => bridge.pendingConfirmations().length === 1)
     const asked = await nextFrame(stream)
     expect(asked).toMatchObject({

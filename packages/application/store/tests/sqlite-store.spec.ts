@@ -3,7 +3,7 @@
  * collection paging, transactions, persistence, export/import and backup.
  * These are the guarantees the application migrations stand on.
  */
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -59,6 +59,90 @@ describe('SqliteDataStore: documents', () => {
       expect(() => store.namespace('')).toThrow(StoreError)
     } finally {
       store.close()
+    }
+  })
+
+  test('counts documents and collections without materializing the rows', () => {
+    const store = new SqliteDataStore()
+    try {
+      const ns = store.namespace('app-a')
+      ns.documents.put('one', { value: 1 }, { schemaVersion: 2 })
+      ns.documents.put('two', { value: 2 }, { schemaVersion: 4 })
+      ns.collections.open('notes').put('n1', { body: 'a' })
+      ns.collections.open('notes').put('n2', { body: 'b' })
+      ns.collections.open('tasks').put('t1', { title: 't' })
+      expect(store.dataStats('app-a')).toEqual({
+        documentCount: 2,
+        collections: { notes: 2, tasks: 1 },
+        schemaVersion: 4,
+      })
+      expect(store.dataStats('app-b')).toEqual({ documentCount: 0, collections: {}, schemaVersion: 0 })
+    } finally {
+      store.close()
+    }
+  })
+
+  test('marks a clean shutdown and skips the integrity check on the next open', () => {
+    const dir = tempDir('app-store-clean-')
+    try {
+      const path = join(dir.path, 'data.sqlite')
+      const first = new SqliteDataStore({ dbPath: path })
+      first.close()
+      const marker = `${path}.clean`
+      expect(existsSync(marker)).toBe(true)
+      const second = new SqliteDataStore({ dbPath: path })
+      // The marker was consumed by the clean open; a crash from here is detected next time.
+      expect(existsSync(marker)).toBe(false)
+      second.close()
+      expect(existsSync(marker)).toBe(true)
+    } finally {
+      dir.clean()
+    }
+  })
+
+  test('compacts the database file and refuses to compact inside a transaction', () => {
+    const dir = tempDir('app-store-compact-')
+    try {
+      const store = new SqliteDataStore({ dbPath: join(dir.path, 'data.sqlite') })
+      try {
+        for (let index = 0; index < 50; index += 1) store.namespace('app-a').documents.put(`doc-${String(index)}`, { value: 'x'.repeat(200) })
+        for (let index = 0; index < 50; index += 1) store.namespace('app-a').documents.delete(`doc-${String(index)}`)
+        const before = store.byteSize()
+        store.compact()
+        expect(store.byteSize()).toBeGreaterThan(0)
+        expect(store.byteSize()).toBeLessThanOrEqual(before ?? Number.POSITIVE_INFINITY)
+        expect(() => store.transaction(() => { store.compact() })).toThrow(/transaction/u)
+      } finally {
+        store.close()
+      }
+    } finally {
+      dir.clean()
+    }
+  })
+
+  test('reads one namespace from a backup file without copying it', () => {
+    const dir = tempDir('app-store-attach-')
+    try {
+      const sourcePath = join(dir.path, 'source.sqlite')
+      const source = new SqliteDataStore({ dbPath: sourcePath })
+      source.namespace('app-a').documents.put('settings', { theme: 'dark' }, { schemaVersion: 2 })
+      source.namespace('app-a').collections.open('notes').put('n1', { body: 'hello' })
+      source.namespace('app-a').meta.set('owner', 'test')
+      source.close()
+      const reader = new SqliteDataStore({ dbPath: join(dir.path, 'reader.sqlite') })
+      try {
+        expect(reader.readNamespaceFromFile(sourcePath, 'app-a')).toMatchObject({
+          documents: { settings: { schemaVersion: 2, value: { theme: 'dark' } } },
+          collections: { notes: [{ key: 'n1', value: { body: 'hello' } }] },
+          meta: { owner: 'test' },
+        })
+        expect(reader.readNamespaceFromFile(sourcePath, 'app-b')).toBeUndefined()
+        expect(() => reader.transaction(() => { reader.readNamespaceFromFile(sourcePath, 'app-a') })).toThrow(/transaction/u)
+      } finally {
+        reader.close()
+      }
+    } finally {
+      dir.clean()
     }
   })
 })
@@ -153,6 +237,8 @@ describe('SqliteDataStore: durability and evidence', () => {
     try {
       const path = join(dir.path, 'data.sqlite')
       writeFileSync(path, 'not a sqlite database', 'utf8')
+      writeFileSync(`${path}-wal`, 'wal bytes', 'utf8')
+      writeFileSync(`${path}-shm`, 'shm bytes', 'utf8')
       expect(() => new SqliteDataStore({ dbPath: path })).toThrow(StoreError)
       expect(() => new SqliteDataStore({ dbPath: path })).toThrow(/database/u)
       // The original bytes stay; a best-effort recovery copy exists beside it.

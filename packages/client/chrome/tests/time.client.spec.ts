@@ -6,7 +6,7 @@
  * assertions deterministic across machines.
  */
 import { describe, expect, it } from 'vitest'
-import { formatFullTimestamp, formatLocalDateTime } from '../src/time.ts'
+import { formatFullTimestamp, formatLocalDateTime, formatMediumDateTime, formatMonthDay, formatTimeOfDay, formatYearMonthDay } from '../src/time.ts'
 
 /** 2025-08-30T16:00:00Z */
 const TS = 1756569600000
@@ -53,5 +53,14 @@ describe('formatFullTimestamp', () => {
       hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZoneName: 'short',
     }).format(TS)
     expect(formatFullTimestamp(TS)).toBe(own)
+  })
+})
+
+describe('list timestamp formatters', () => {
+  it('formats only the requested date/time components in the runtime zone', () => {
+    expect(formatTimeOfDay(TS, { locale: 'en-GB', timeZone: 'Asia/Shanghai' })).toBe('00:00')
+    expect(formatMonthDay(TS, { locale: 'en-US', timeZone: 'Asia/Shanghai' })).toContain('Aug')
+    expect(formatYearMonthDay(TS, { locale: 'en-US', timeZone: 'Asia/Shanghai' })).toContain('2025')
+    expect(formatMediumDateTime(TS, { locale: 'en-US', timeZone: 'Asia/Shanghai' })).toContain('2025')
   })
 })

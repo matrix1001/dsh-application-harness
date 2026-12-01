@@ -6,7 +6,7 @@
  */
 import type { ReactNode } from 'react'
 import { Button, IconAppsAddOutlineRegular } from '@matrix1001/dsh-application-harness-client-chrome'
-import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { DockService, DockTabKind } from './dock.ts'
 
 /** What the action needs from the framework instance. */

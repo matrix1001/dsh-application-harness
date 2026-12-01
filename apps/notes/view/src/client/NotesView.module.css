@@ -1,10 +1,8 @@
 .page {
-  container-type: inline-size;
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
-  margin: calc(var(--app-page-block, 16px) * -1) calc(var(--app-page-inline, 24px) * -1);
   background: var(--app-panel, #fff);
   color: var(--app-text, #1f2329);
 }
@@ -86,8 +84,33 @@
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
+  gap: var(--app-space-group, 8px);
   padding: 18px 16px 12px;
   border-bottom: 1px solid var(--app-border-soft, #eef0f2);
+}
+
+/* The medium/compact tag filter (the rail is hidden there). */
+.tagFilter {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+}
+
+.tagSelect {
+  max-width: 160px;
+  height: var(--app-control-sm, 28px);
+  padding: 0 var(--app-space-inline, 6px);
+  border: 1px solid var(--app-border, #e5e6eb);
+  border-radius: var(--app-radius-sm, 6px);
+  background: var(--app-panel, #fff);
+  color: var(--app-text-2, #4e5969);
+  font: inherit;
+  font-size: var(--app-font-meta, 12px);
+}
+
+/* The rail is the tag filter from 1040 up; the list-head select would repeat it. */
+@container (min-width: 1040px) {
+  .tagFilter { display: none; }
 }
 
 .listTitle {
@@ -233,6 +256,24 @@
   min-width: 0;
   min-height: 0;
   background: var(--app-panel, #fff);
+}
+
+/* The editor's empty state still carries the narrow back control: a persisted
+   "detail is open" preference must never strand the reader without a way back. */
+.editorEmpty {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.editorEmptyHead { display: none; }
+
+.editorEmptyBody {
+  display: grid;
+  flex: 1 1 auto;
+  min-height: 0;
+  place-items: center;
 }
 
 .editorHead {
@@ -642,16 +683,26 @@
 
 /* ── narrowing ─────────────────────────────────────────────────────────── */
 
+/* Medium is at most TWO panes: keeping the 150px tag rail leaves the editor
+   narrower than its own action row (measured 483px minimum), so the rail moves
+   into the list-head filter and the "updated" timestamp yields to the save
+   state. The third column returns only when the shell reaches 1040. */
 @container (max-width: 1040px) {
-  .workspace { grid-template-columns: 150px 300px minmax(0, 1fr); }
+  .rail { display: none; }
+  .workspace { grid-template-columns: 300px minmax(0, 1fr); }
   .doc { padding: 30px 30px 40px; }
+  .updated { display: none; }
 }
 
 @container (max-width: 720px) {
-  /* Only the narrow layout drops the rail: from 720px to 1040px the 150px
-     tag column stays the only tag filter the page has. */
-  .rail { display: none; }
+  /* Below 720 the one remaining split becomes a single pane. */
   .workspace { display: block; position: relative; }
+  .editorEmptyHead {
+    display: flex;
+    align-items: center;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--app-border-soft, #eef0f2);
+  }
   .listPane, .editor { height: 100%; border-right: 0; }
   .editor { display: none; }
   .showDetail .listPane { display: none; }

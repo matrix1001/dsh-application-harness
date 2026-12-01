@@ -8,7 +8,7 @@
  * @module @matrix1001/dsh-application-harness-client-applications/client/CallOutcomeView
  */
 import type { ReactNode } from 'react'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { CallOutcome } from '@matrix1001/dsh-application-harness-host-bridge/client'
 import css from './ApplicationsLists.module.css'
 
@@ -31,8 +31,8 @@ export function CallOutcomeView({ outcome, t }: {
   readonly outcome: CallOutcome
   readonly t: TranslateNS<'applications'>
 }): ReactNode {
-  const code = outcome.status === 'rejected' || outcome.status === 'failed' || outcome.status === 'unknown' ? outcome.error?.code : undefined
-  const message = outcome.status === 'rejected' || outcome.status === 'failed' || outcome.status === 'unknown' ? outcome.error?.message : undefined
+  const code = outcome.status === 'rejected' || outcome.status === 'failed' || outcome.status === 'unknown' ? outcome.error.code : undefined
+  const message = outcome.status === 'rejected' || outcome.status === 'failed' || outcome.status === 'unknown' ? outcome.error.message : undefined
   return (
     <div className={css.outcome} data-status={outcome.status}>
       <div className={css.outcomeHead}>
@@ -41,7 +41,7 @@ export function CallOutcomeView({ outcome, t }: {
         {code !== undefined && <code className={css.code}>{code}</code>}
       </div>
       {message !== undefined && <p className={css.outcomeMessage}>{message}</p>}
-      {outcome.status === 'success' && <pre className={css.value}>{JSON.stringify(outcome.result ?? outcome.result, null, 2)}</pre>}
+      {outcome.status === 'success' && <pre className={css.value}>{JSON.stringify(outcome.result, null, 2)}</pre>}
     </div>
   )
 }

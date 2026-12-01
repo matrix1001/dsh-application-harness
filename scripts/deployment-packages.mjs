@@ -50,9 +50,10 @@ export const STALE_ENTRY_GRACE_MS = 2000
  * The newest mtime (ms) under `<dir>/src`, or `undefined` when there is no
  * source tree (a published-only package cannot be stale this way).
  * @param {string} dir - the package directory.
+ * @param {(file: string) => boolean} [accept] - which source files count (default: every file).
  * @returns {number | undefined} the newest source mtime.
  */
-export function newestSourceMtime(dir) {
+export function newestSourceMtime(dir, accept = () => true) {
   const base = join(dir, 'src')
   if (!existsSync(base)) return undefined
   let newest
@@ -60,7 +61,7 @@ export function newestSourceMtime(dir) {
     for (const entry of readdirSync(current, { withFileTypes: true })) {
       const path = join(current, entry.name)
       if (entry.isDirectory()) walk(path)
-      else if (entry.isFile()) {
+      else if (entry.isFile() && accept(path)) {
         const at = statSync(path).mtimeMs
         if (newest === undefined || at > newest) newest = at
       }

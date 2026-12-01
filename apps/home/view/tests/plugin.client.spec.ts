@@ -86,7 +86,6 @@ function pageProps(views: ApplicationViewRegistry) {
     running: false,
     pageContext: { report: vi.fn(() => () => undefined) },
     openManagement: vi.fn(),
-    claimProgress: vi.fn(() => () => undefined),
     viewport: { report: vi.fn(() => () => undefined) },
     navigation: { open: vi.fn(), close: vi.fn() },
     ui: views.state('home'),

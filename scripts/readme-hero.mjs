@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * Generate the README hero figure: the application page and its right-hand
- * application-area conversation, drawn from the real UI's structure and tokens
- * (the shared 48px top row, the divider, the dock tab strip; the app reader on
- * the left, the transcript and composer on the right).
+ * Generate the README hero figure: one inbox article read on the left and the
+ * same application's app-area conversation on the right. The story is concrete:
+ * the AI turns a Vite 7 release note into two upgrade todos, and the write waits
+ * for the same confirmation the page's “转任务” action would use.
  *
  * The figure is a MOCK, not a screenshot: it is composed for the README and
  * says so in its alt text. Keep it in step with the product tokens it names.
@@ -117,8 +117,8 @@ function icon(kind, x, y, { color = '#adb2b8' } = {}) {
 // ---------------------------------------------------------------- canvas
 push(`<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-labelledby="hero-title hero-desc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif">`)
-push(`<title id="hero-title">同一个应用：人在页面里读，AI 在右侧应用区会话里调用它</title>`)
-push(`<desc id="hero-desc">左边是信息收件箱的阅读页，右边是同属这个应用的应用区会话；AI 读完正文整理出三条待办，写入前在同一入口弹出确认。</desc>`)
+push(`<title id="hero-title">同一个应用：人在页面里读，AI 在应用区会话里整理</title>`)
+push(`<desc id="hero-desc">左边是信息收件箱的阅读页，右边是同属这个应用的应用区会话；AI 读完 Vite 7.0 发布说明，整理出两条升级待办，写入前在同一入口弹出确认。</desc>`)
 push(`<defs>
   <clipPath id="frame"><rect x="${X}" y="${Y}" width="${WW}" height="${WH}" rx="18"/></clipPath>
   <filter id="frame-shadow" x="-8%" y="-10%" width="116%" height="128%">
@@ -139,11 +139,11 @@ hline(X, X + WW, Y + 48, { stroke: pf.line })
 push(`<path d="M${X + 21} ${Y + 18}L${X + 15} ${Y + 24}L${X + 21} ${Y + 30}" fill="none" stroke="${app.text2}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`)
 
 const tabs = [
-  { kind: 'git', label: 'Git 浏览', w: 86 },
   { kind: 'home', label: '主页', w: 58 },
-  { kind: 'inbox', label: '信息收件箱', w: 102, active: true },
   { kind: 'note', label: '笔记', w: 56 },
   { kind: 'todo', label: '待办', w: 56 },
+  { kind: 'inbox', label: '信息收件箱', w: 102, active: true },
+  { kind: 'git', label: 'Git 浏览', w: 86 },
 ]
 let tabX = X + 40
 for (const tab of tabs) {
@@ -162,7 +162,7 @@ vline(X + 520, Y, Y + WH, { stroke: '#00000014' })
 
 rect(X + 536, Y + 9, 172, 30, { r: 8, fill: pf.surface, stroke: pf.line })
 push(`<circle cx="${X + 550}" cy="${Y + 24}" r="3" fill="${app.accent}"/>`)
-text(X + 560, Y + 29, '整理收件箱要点', { size: 12, fill: app.text })
+text(X + 560, Y + 29, '整理升级要点', { size: 12, fill: app.text })
 push(`<path d="M${X + 696} ${Y + 21.6}l4.8 4.8M${X + 700.8} ${Y + 21.6}l-4.8 4.8" stroke="${app.muted}" stroke-width="1.2" stroke-linecap="round"/>`)
 push(`<path d="M${X + 726} ${Y + 20}v8M${X + 722} ${Y + 24}h8" stroke="${app.text2}" stroke-width="1.4" stroke-linecap="round"/>`)
 push(`<circle cx="${X + 836}" cy="${Y + 20}" r="1.3" fill="${app.text2}"/><circle cx="${X + 836}" cy="${Y + 24}" r="1.3" fill="${app.text2}"/><circle cx="${X + 836}" cy="${Y + 28}" r="1.3" fill="${app.text2}"/>`)
@@ -173,7 +173,7 @@ push(`<path d="M${X + 873} ${Y + 22}l-3 2 3 2" fill="none" stroke="${app.text2}"
 // ---------------------------------------------------------------- app pane
 hline(X, X + 520, Y + 91, { stroke: app.borderSoft })
 text(X + 20, Y + 75, '收件箱', { size: 13, fill: app.accent, weight: 500 })
-chip(X + 64, Y + 63, '3', { fill: app.accentSoft, color: app.accent })
+chip(X + 64, Y + 63, '1', { fill: app.accentSoft, color: app.accent })
 push(`<path d="M${X + 20} ${Y + 89}H${X + 76}" stroke="${app.accent}" stroke-width="2"/>`)
 text(X + 96, Y + 75, '稍后读', { size: 13, fill: app.text2 })
 chip(X + 140, Y + 63, '1', { fill: app.bg, color: app.muted })
@@ -195,9 +195,9 @@ hline(X, X + 520, Y + 141, { stroke: app.borderSoft })
 
 // reader head: back (narrow layout keeps it), source, time
 push(`<path d="M${X + 26} ${Y + 158}l-5 5 5 5" fill="none" stroke="${app.text2}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>`)
-text(X + 40, Y + 168, 'matrix1001/dsh-application-harness', { size: 12, fill: app.muted })
-text(X + 500, Y + 168, '11月26日 13:54', { size: 12, fill: app.muted, anchor: 'end' })
-text(X + 20, Y + 200, 'v0.1.0：内置应用、公开操作与统一入口', { size: 19, weight: 600, fill: app.text })
+text(X + 40, Y + 168, 'GitHub Releases · vitejs/vite', { size: 12, fill: app.muted })
+text(X + 500, Y + 168, '今天 09:20', { size: 12, fill: app.muted, anchor: 'end' })
+text(X + 20, Y + 200, 'Vite 7.0 发布：升级前先确认这两点', { size: 19, weight: 600, fill: app.text })
 
 const action = (x, label) => {
   const w = Math.round(measure(label, 12) + 20)
@@ -207,10 +207,9 @@ const action = (x, label) => {
 }
 let actionX = X + 20
 actionX += action(actionX, '打开原文 ↗') + 8
-actionX += action(actionX, '标为未读') + 8
 action(actionX, '收藏')
 let rightX = X + 500
-for (const label of ['存笔记', '转任务']) {
+for (const label of ['转任务', '存笔记']) {
   const w = Math.round(measure(label, 12) + 20)
   rightX -= w
   const emphasise = label === '转任务'
@@ -222,32 +221,21 @@ for (const label of ['存笔记', '转任务']) {
 const bodyX = X + 20
 const bodyW = 480
 let y = Y + 268
-text(bodyX, y, '这个版本包含', { size: 15, weight: 600, fill: app.text })
+text(bodyX, y, '这篇文章的要点', { size: 15, weight: 600, fill: app.text })
 y += 26
 for (const item of [
-  '五个内置应用：主页、笔记、待办、信息收件箱、Git 浏览。',
-  '运行时、存储、页面外壳、权限和 AI 接入由框架提供，应用只写自己的领域操作。',
-  '应用通过公开操作互相协作，目标应用仍按自己的业务校验处理请求。',
+  'Node.js 版本要求提高，旧版本需要先升级。',
+  '默认构建目标变化，产物体积和兼容性需要复核。',
+  '插件 API 有两处不兼容，升级前要检查。',
 ]) {
   push(`<circle cx="${bodyX + 3}" cy="${y - 4}" r="2.2" fill="${app.text2}"/>`)
   y = paragraph(bodyX + 16, y, item, { maxWidth: bodyW - 16 })
   y += 5
 }
 y += 10
-text(bodyX, y, '一次调用经过什么', { size: 15, weight: 600, fill: app.text })
+text(bodyX, y, '升级建议', { size: 15, weight: 600, fill: app.text })
 y += 26
-y = paragraph(bodyX, y, '页面、会话和应用接口走同一条路径：应用声明、参数校验、授权或确认、调用历史。', { maxWidth: bodyW })
-y += 22
-text(bodyX, y, '已知边界', { size: 15, weight: 600, fill: app.text })
-y += 26
-for (const item of [
-  '当前只在 Linux 上验证过，macOS 和 Windows 尚未验证。',
-  '试验阶段，接口和应用集合仍可能变化。',
-]) {
-  push(`<circle cx="${bodyX + 3}" cy="${y - 4}" r="2.2" fill="${app.text2}"/>`)
-  y = paragraph(bodyX + 16, y, item, { maxWidth: bodyW - 16 })
-  y += 5
-}
+paragraph(bodyX, y, '先在测试分支验证构建和插件兼容性，再更新正式项目。', { maxWidth: bodyW })
 
 
 // ---------------------------------------------------------------- dock: transcript + composer
@@ -261,7 +249,7 @@ function opRow(y, label, detail) {
   text(dockX + 20 + measure(label, 12) + 8, y, detail, { size: 12, fill: app.muted })
 }
 
-const userLines = ['@信息收件箱 @待办 把这篇内容的决定', '整理成 3 条待办。']
+const userLines = ['@信息收件箱 @待办 把这篇里', '影响升级的两点整理成待办。']
 const bubbleW = Math.max(...userLines.map((l) => measure(l, 13))) + 32
 const bubbleH = 20 + userLines.length * 20
 rect(dockX + dockW - bubbleW, Y + 64, bubbleW, bubbleH, { r: 12, fill: pf.bubble })
@@ -272,29 +260,28 @@ userLines.forEach((l, index) => text(bubbleX + 16, Y + 84 + index * 20, l, { siz
 let stepY = Y + 64 + bubbleH + 28
 opRow(stepY, '读取', '信息收件箱 · 正文')
 stepY += 26
-stepY = paragraph(dockX, stepY, '这篇讲的是首个 Release 包含什么、一次调用要经过哪些检查，以及当前的验证边界。', { size: 13, lh: 21, maxWidth: dockW }) + 14
-text(dockX, stepY, '已经按正文整理了 3 条，确认后写入待办：', { size: 13, fill: app.text })
+stepY = paragraph(dockX, stepY, '发布说明提到 Node.js、构建目标和插件 API 三处变化，其中两点会影响升级。', { size: 13, lh: 21, maxWidth: dockW }) + 14
+text(dockX, stepY, '我整理了 2 条，确认后写入待办：', { size: 13, fill: app.text })
 stepY += 26
 for (const [label, due] of [
-  ['补 macOS 和 Windows 的验证记录', '11月28日'],
-  ['整理五个内置应用的公开操作清单', '11月29日'],
-  ['把安装步骤补进上手文档', '12月1日'],
+  ['确认 Node.js 版本要求', '今天'],
+  ['检查插件 API 兼容性', '明天'],
 ]) {
   rect(dockX, stepY - 11, 11, 11, { r: 3, stroke: '#cfd3d6' })
   text(dockX + 19, stepY, label, { size: 13, fill: app.text })
   text(dockX + dockW, stepY, due, { size: 11, fill: app.muted, anchor: 'end' })
   stepY += 26
 }
-stepY -= 8
-rect(dockX, stepY, dockW, 88, { r: 10, fill: '#ffffff', stroke: app.border })
-text(dockX + 14, stepY + 24, '转任务', { size: 13, weight: 500, fill: app.accent })
-text(dockX + 14 + measure('转任务', 13) + 8, stepY + 24, '待办 · 创建 3 条', { size: 13, weight: 500, fill: app.text })
-text(dockX + 14, stepY + 44, '确认后写入待办，并带上这篇文章的来源。', { size: 12, fill: app.muted })
+const cardY = Math.max(stepY - 8, Y + 360)
+rect(dockX, cardY, dockW, 88, { r: 10, fill: '#ffffff', stroke: app.border })
+text(dockX + 14, cardY + 24, '转任务', { size: 13, weight: 500, fill: app.accent })
+text(dockX + 14 + measure('转任务', 13) + 8, cardY + 24, '待办 · 创建 2 条', { size: 13, weight: 500, fill: app.text })
+text(dockX + 14, cardY + 44, '确认后写入待办，并带上文章来源。', { size: 12, fill: app.muted })
 const allowW = 52
-rect(dockX + dockW - 14 - allowW, stepY + 54, allowW, 26, { r: 6, fill: app.accent })
-text(dockX + dockW - 14 - allowW / 2, stepY + 71, '允许', { size: 12, fill: '#ffffff', anchor: 'middle' })
-rect(dockX + dockW - 14 - allowW - 8 - allowW, stepY + 54, allowW, 26, { r: 6, fill: '#ffffff', stroke: app.border })
-text(dockX + dockW - 14 - allowW - 8 - allowW / 2, stepY + 71, '拒绝', { size: 12, fill: app.text2, anchor: 'middle' })
+rect(dockX + dockW - 14 - allowW, cardY + 54, allowW, 26, { r: 6, fill: app.accent })
+text(dockX + dockW - 14 - allowW / 2, cardY + 71, '允许', { size: 12, fill: '#ffffff', anchor: 'middle' })
+rect(dockX + dockW - 14 - allowW - 8 - allowW, cardY + 54, allowW, 26, { r: 6, fill: '#ffffff', stroke: app.border })
+text(dockX + dockW - 14 - allowW - 8 - allowW / 2, cardY + 71, '拒绝', { size: 12, fill: app.text2, anchor: 'middle' })
 
 // composer, pinned to the bottom of the dock
 const composerY = Y + WH - 96

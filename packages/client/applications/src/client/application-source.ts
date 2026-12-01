@@ -9,7 +9,7 @@
  */
 
 import type { InputTriggerCandidate, InputTriggerSource } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ApplicationsState } from './shell.ts'
 import type { ApplicationView, ApplicationViewRegistry, PageContextService } from './contract.ts'
 import { displayDescription, displayName, statusView } from './model.ts'

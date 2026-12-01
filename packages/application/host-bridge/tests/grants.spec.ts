@@ -60,6 +60,8 @@ function consentTarget(id = 'peer-target'): AppDeclaration {
   }
 }
 
+const page = { kind: 'page', clientId: 'peer-1', pageId: 'page-1' } as const
+
 describe('the durable grant table', () => {
   let home: string
   let path: string
@@ -227,7 +229,7 @@ describe('the grant face over the durable table', () => {
     await expect(bridge.grants()).rejects.toThrow(/not valid JSON/)
     // With no grant, the peer call still asks the human instead of slipping
     // through; the unreadable table is reported separately by grants().
-    const pending = runtime.call({ kind: 'app', appId: 'caller' }, 'target', 'echo', { text: 'x' })
+    const pending = runtime.call({ kind: 'app', appId: 'caller' }, 'target', 'echo', { text: 'x' }, undefined, undefined, undefined, page)
     await waitFor(() => bridge.pendingConfirmations().length === 1)
     const [question] = bridge.pendingConfirmations()
     expect(bridge.answerConfirmation(question!.id, 'denied')).toBe(true)
@@ -240,7 +242,7 @@ describe('the grant face over the durable table', () => {
 describe('confirmation and standing grants', () => {
   it('allows the call once without recording a durable operation grant', async () => {
     const { runtime, bridge, dispose } = await host([secretApp('guarded')])
-    const pending = runtime.call({ kind: 'ai', sessionId: 'session-1' }, 'guarded', 'secret', {})
+    const pending = runtime.call({ kind: 'ai', sessionId: 'session-1' }, 'guarded', 'secret', {}, undefined, undefined, undefined, page)
     await waitFor(() => bridge.pendingConfirmations().length === 1)
     const [question] = bridge.pendingConfirmations()
     expect(question).toMatchObject({ capability: 'guarded#secret' })
@@ -251,7 +253,7 @@ describe('confirmation and standing grants', () => {
     expect(await bridge.grants()).toEqual([])
 
     // The next call asks again: a confirmation covers only the call it answered.
-    const again = runtime.call({ kind: 'ai', sessionId: 'session-1' }, 'guarded', 'secret', {})
+    const again = runtime.call({ kind: 'ai', sessionId: 'session-1' }, 'guarded', 'secret', {}, undefined, undefined, undefined, page)
     await waitFor(() => bridge.pendingConfirmations().length === 1)
     const [next] = bridge.pendingConfirmations()
     expect(bridge.answerConfirmation(next!.id, 'denied')).toBe(true)
@@ -291,7 +293,7 @@ describe('confirmation and standing grants', () => {
   it('asks again for a peer call after a one-off approval', async () => {
     const { runtime, bridge, dispose } = await host([callerApp('peer-caller', 'peer-target'), consentTarget()])
     const caller = { kind: 'app', appId: 'peer-caller' } as const
-    const pending = runtime.call(caller, 'peer-target', 'bump', {})
+    const pending = runtime.call(caller, 'peer-target', 'bump', {}, undefined, undefined, undefined, page)
     await waitFor(() => bridge.pendingConfirmations().length === 1)
     const [question] = bridge.pendingConfirmations()
     expect(question).toMatchObject({ caller: { kind: 'app', appId: 'peer-caller' }, capability: 'peer-target#bump' })
@@ -299,7 +301,7 @@ describe('confirmation and standing grants', () => {
     await expect(pending).resolves.toMatchObject({ status: 'success', result: { bumped: true } })
     expect(await bridge.grants()).toEqual([])
 
-    const again = runtime.call(caller, 'peer-target', 'bump', {})
+    const again = runtime.call(caller, 'peer-target', 'bump', {}, undefined, undefined, undefined, page)
     await waitFor(() => bridge.pendingConfirmations().length === 1)
     const [next] = bridge.pendingConfirmations()
     expect(bridge.answerConfirmation(next!.id, 'denied')).toBe(true)

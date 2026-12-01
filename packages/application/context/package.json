@@ -1,9 +1,9 @@
 {
   "name": "@matrix1001/dsh-application-harness-context",
   "description": "Page-context resolution for the application harness: reads the `@page:` citations a browser page chip serialized into a prompt, verifies each cited record through the application's own AI-open read operation, and injects the verified references — stale ones marked stale, unopenable ones omitted — as one structured message right after the citing one",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "engines": {
-    "dsh": "0.2.3-alpha.2"
+    "dsh": "0.2.3-alpha.3"
   },
   "publishConfig": {
     "access": "public"
@@ -30,21 +30,21 @@
   ],
   "license": "MIT",
   "dependencies": {
-    "@deepseek-ai/schemastery": "3.20.0-alpha.1"
+    "@deepseek-ai/schemastery": "3.20.0-alpha.2"
   },
   "peerDependencies": {
     "@matrix1001/dsh-application-harness-runtime": "workspace:*",
-    "@deepseek-ai/cordis": "4.2.0-alpha.1",
-    "@deepseek-ai/dsh-agent": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-llm": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-util-values": "0.2.3-alpha.2"
+    "@deepseek-ai/cordis": "4.2.0-alpha.2",
+    "@deepseek-ai/dsh-agent": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-llm": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-util-values": "0.2.3-alpha.3"
   },
   "devDependencies": {
     "@matrix1001/dsh-application-harness-runtime": "workspace:*",
-    "@deepseek-ai/cordis": "4.2.0-alpha.1",
-    "@deepseek-ai/dsh-agent": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-llm": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-util-values": "0.2.3-alpha.2"
+    "@deepseek-ai/cordis": "4.2.0-alpha.2",
+    "@deepseek-ai/dsh-agent": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-llm": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-util-values": "0.2.3-alpha.3"
   },
   "author": "matrix1001"
 }

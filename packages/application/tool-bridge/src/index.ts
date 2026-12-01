@@ -18,6 +18,8 @@ import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
 import { parameterSchemaSpecToJsonSchema, valueSchemaSpecToJsonSchema } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { ApplicationRuntime, AppRegistration } from '@matrix1001/dsh-application-harness-runtime'
 
@@ -122,11 +124,11 @@ function createPagesTool(ctx: Context): ToolDefinition {
   return {
     name: PAGES_TOOL,
     description:
-      'Read the application page currently visible in this application conversation, or ask the owner client to open a ' +
-      'view/record within the current application. It never reads the page DOM, business content or draft bodies. ' +
-      'Unavailable in an ordinary conversation or when no page is open.',
+      'Read the application page currently visible in this application conversation, ask the owner client to open a ' +
+      'view/record, apply a fixed page action, or capture the visible page as a screenshot. It never reads the page ' +
+      'DOM, business content or draft bodies. Unavailable in an ordinary conversation or when no page is open.',
     parameters: parametersOf({
-      action: { type: 'string', enum: ['read', 'open', 'act'], description: 'Read the current page (default), open a view/record, or apply a fixed page action.' },
+      action: { type: 'string', enum: ['read', 'open', 'act', 'screenshot'], description: 'Read the current page (default), open a view/record, apply a fixed page action, or capture the visible page.' },
       view: { type: 'string', description: 'The view key for open.' },
       record: { type: 'json', description: 'An optional { kind, id } record for open.' },
       pageId: { type: 'string', description: 'The page id from read, for act; when read also verifies it.' },
@@ -134,7 +136,20 @@ function createPagesTool(ctx: Context): ToolDefinition {
       pageAction: { type: 'string', enum: ['navigate', 'set-filters', 'select'], description: 'The fixed action for act.' },
       input: { type: 'json', description: 'The fixed action input for act.' },
     }),
-    output: { schema: {}, render: (_args, value) => renderJson(value) },
+    output: {
+      schema: {},
+      render: (args, value) => {
+        const image = (value as { image?: unknown } | undefined)?.image
+        if ((args as { action?: unknown }).action === 'screenshot' && image !== undefined) {
+          const { image: _image, ...facts } = value as Record<string, unknown>
+          return [
+            { type: 'text', text: JSON.stringify(facts, null, 2) },
+            { type: 'image', attachment: image as never },
+          ]
+        }
+        return renderJson(value)
+      },
+    },
     async execute(raw, exec): Promise<JsonValue> {
       const sessionId = exec.agent?.session.id
       if (sessionId === undefined) throw new HarnessError('page context requires a Session', 'pages/unavailable')
@@ -147,6 +162,11 @@ function createPagesTool(ctx: Context): ToolDefinition {
       if (!appSession) throw new HarnessError('page context is available only in an application conversation', 'pages/unavailable')
       const input = raw as { action?: unknown; view?: unknown; record?: unknown; pageId?: unknown; snapshotId?: unknown; pageAction?: unknown; input?: unknown }
       const action = input.action ?? 'read'
+      if (action === 'screenshot') {
+        const service = ctx.get('appPages') as { screenshot?: (id: string) => Promise<JsonValue> } | undefined
+        if (service?.screenshot === undefined) throw new HarnessError('this composition has no page service', 'pages/unavailable')
+        return await service.screenshot(sessionId)
+      }
       if (action === 'open') {
         const service = ctx.get('appPages') as { open?: (id: string, input: { view?: string; record?: { kind: string; id: string } }) => Promise<JsonValue> } | undefined
         if (service?.open === undefined) throw new HarnessError('this composition has no page service', 'pages/unavailable')
@@ -167,7 +187,7 @@ function createPagesTool(ctx: Context): ToolDefinition {
         }
         return await service.act(sessionId, { pageId: input.pageId, snapshotId: input.snapshotId, action: pageAction, ...(input.input === undefined ? {} : { input: input.input }) })
       }
-      if (action !== 'read') throw new HarnessError('the page action must be read, open or act', 'pages/invalid-action')
+      if (action !== 'read') throw new HarnessError('the page action must be read, open, act or screenshot', 'pages/invalid-action')
       const service = ctx.get('appConversationContext') as { get?: (id: string) => PageContextPage | undefined } | undefined
       const page = service?.get?.(sessionId)
       if (page === undefined) throw new HarnessError('no application page is currently open in this conversation', 'pages/unavailable')
@@ -317,7 +337,9 @@ function createUnifiedTool(ctx: Context, runtime: ApplicationRuntime): ToolDefin
       const requireScope = (appId: string): void => {
         if (!inScope(appId)) {
           throw new HarnessError(
-            `application "${appId}" is not in this turn's @ scope; ask the user to reference it with @ first`,
+            developmentApp !== undefined
+              ? `this development session is bound to "${developmentApp}"; it can only call that application through this tool`
+              : `application "${appId}" is not in this turn's @ scope; ask the user to reference it with @ first`,
             'applications/not-referenced',
           )
         }
@@ -326,7 +348,9 @@ function createUnifiedTool(ctx: Context, runtime: ApplicationRuntime): ToolDefin
         runtime.list().find(entry => entry.declaration.id === appId)
 
       if (input.action === 'view') {
-        if (!appSession && scopedIds().length === 0) {
+        // A development Session owns its scope: the bound application is
+        // visible even when no page or @ reference is in this turn.
+        if (!appSession && developmentApp === undefined && scopedIds().length === 0) {
           throw new HarnessError('no application is referenced in this turn; ask the user to reference one with @', 'applications/no-scope')
         }
         const ids = developmentApp !== undefined
@@ -387,6 +411,10 @@ function createUnifiedTool(ctx: Context, runtime: ApplicationRuntime): ToolDefin
           op,
           args as JsonValue,
           exec.signal,
+          undefined,
+          undefined,
+          /* v8 ignore next -- the applications call path is admitted by a Session; the anonymous arm is defensive */
+          sessionId === undefined ? { kind: 'none' } : { kind: 'session', sessionId },
         )
         if (outcome.status === 'success') {
           return { callId: outcome.callId, status: outcome.status, result: outcome.result as JsonValue }
@@ -411,30 +439,103 @@ export function apply(ctx: Context, _config: Config = {}): void {
   if (runtime === undefined) throw new Error('application-harness-tool-bridge requires the application runtime (ctx.applications)')
   const marked = new Set<string>()
   const development = new Map<string, string>()
-  ctx.provide('appTools', {
-    mark(sessionId: string): void { marked.add(sessionId) },
-    unmark(sessionId: string): void { marked.delete(sessionId); development.delete(sessionId) },
-    has: (sessionId: string): boolean => marked.has(sessionId),
-    markDevelopment(sessionId: string, appId: string): void { marked.add(sessionId); development.set(sessionId, appId) },
-    developmentApp: (sessionId: string): string | undefined => development.get(sessionId),
-  })
-  ctx.tools.register(createUnifiedTool(ctx, runtime))
   // The owner-session tools exist only where they can succeed: an ordinary
   // conversation's step should not advertise a tool whose every call is
-  // refused. `when` filters the step's declarations; execute keeps its own
-  // check as defence in depth.
-  ctx.tools.register(createPagesTool(ctx), { when: ({ agent }) => marked.has(agent.session.id) })
-  ctx.tools.register(createDraftsTool(ctx), { when: ({ agent }) => marked.has(agent.session.id) })
-  ctx.tools.register(createDelegationReportTool(ctx), {
-    when: async ({ agent }) => {
-      const service = ctx.get('appDelegations') as { active?: (id: string) => Promise<unknown> } | undefined
-      if (service?.active === undefined) return false
-      try {
-        return await service.active(agent.session.id) !== undefined
-      } catch {
-        // A corrupt delegation table must not fail every step's preparation.
-        return false
-      }
-    },
+  // refused. The platform exposes that choice per Agent, so the bridge keeps
+  // one registry and pushes each Agent's visible names whenever its state
+  // changes; the step captures what was set before it starts.
+  const conditional = new AgentToolRegistry()
+  conditional.register(createPagesTool(ctx))
+  conditional.register(createDraftsTool(ctx))
+  conditional.register(createDelegationReportTool(ctx))
+  ctx.effect(() => ctx.tools.include(conditional), 'application-harness: agent-scoped tools')
+  ctx.tools.register(createUnifiedTool(ctx, runtime))
+
+  /**
+   * The conditional tool names one Session may call right now. A liveness
+   * transition the store just committed is applied synchronously: the send
+   * path starts a turn immediately after `bind()` resolves, and its first
+   * `ToolStep` captures declarations before any microtask can run. Without a
+   * known liveness, the store read is async and the newest-ticket rule below
+   * keeps a slow read from overwriting a newer state.
+   */
+  /** The conditional names one Session may call for one known liveness. */
+  const namesFor = (sessionId: string, live: boolean): string[] => {
+    const names: string[] = []
+    if (marked.has(sessionId)) names.push(PAGES_TOOL, DRAFTS_TOOL)
+    if (live) names.push(DELEGATION_REPORT_TOOL)
+    return names
+  }
+  // The newest known liveness per Session. It lets a later mark/unmark apply
+  // the pages/drafts names synchronously instead of waiting on a delegation
+  // read whose answer is already known (and whose read could race this call).
+  const knownLive = new Map<string, boolean>()
+  const visibleNames = (sessionId: string, live?: boolean): string[] | Promise<boolean> => {
+    if (live !== undefined) {
+      knownLive.set(sessionId, live)
+      return namesFor(sessionId, live)
+    }
+    const known = knownLive.get(sessionId)
+    if (known !== undefined) return namesFor(sessionId, known)
+    const service = ctx.get('appDelegations') as { active?: (id: string) => Promise<unknown> } | undefined
+    if (service?.active === undefined) return namesFor(sessionId, false)
+    return service.active(sessionId)
+      .then(active => active !== undefined)
+      // A corrupt delegation table must not hide or fail the other tools.
+      .catch(() => false)
+  }
+
+  const apply = (agent: Agent, names: readonly string[]): void => {
+    try {
+      conditional.set(agent, names)
+    } catch {
+      // Registered names only; a disposal race loses the update, not the row.
+    }
+  }
+  // One ticket per Session so a slower delegation read cannot overwrite a
+  // newer state; a known transition applies immediately.
+  let nextTicket = 0
+  const pending = new Map<string, number>()
+  const sync = (agent: Agent, live?: boolean): Promise<void> => {
+    const sessionId = agent.session.id
+    const names = visibleNames(sessionId, live)
+    if (Array.isArray(names)) {
+      // A known transition supersedes every read already in flight: the read
+      // captured an older state and must not write it back after this apply.
+      pending.delete(sessionId)
+      apply(agent, names)
+      return Promise.resolve()
+    }
+    const ticket = ++nextTicket
+    pending.set(sessionId, ticket)
+    return names.then((liveValue) => {
+      if (pending.get(sessionId) !== ticket) return
+      pending.delete(sessionId)
+      knownLive.set(sessionId, liveValue)
+      apply(agent, namesFor(sessionId, liveValue))
+    })
+  }
+  /** Push visibility to the live Agent for one Session, when it exists. */
+  const syncById = (sessionId: string, live?: boolean): Promise<void> => {
+    const agents = ctx.get('agents') as { get?: (id: string) => Agent | undefined } | undefined
+    const agent = agents?.get?.(sessionId)
+    return agent === undefined ? Promise.resolve() : sync(agent, live)
+  }
+
+  ctx.provide('appTools', {
+    mark(sessionId: string): void { marked.add(sessionId); void syncById(sessionId) },
+    unmark(sessionId: string): void { marked.delete(sessionId); development.delete(sessionId); void syncById(sessionId) },
+    has: (sessionId: string): boolean => marked.has(sessionId),
+    markDevelopment(sessionId: string, appId: string): void { marked.add(sessionId); development.set(sessionId, appId); void syncById(sessionId) },
+    developmentApp: (sessionId: string): string | undefined => development.get(sessionId),
+    refresh: (sessionId: string, live?: boolean): Promise<void> => syncById(sessionId, live),
   })
+  // Agents that exist before this row mounts need their initial set; later
+  // Agents are announced through `agent/created`, which the platform awaits
+  // before the first step. The keyless tooled composition has no agents
+  // service, so this waits without blocking the row.
+  ctx.inject(['agents'], (scope) => {
+    void (async () => { for (const agent of scope.agents.list()) await sync(agent) })()
+  })
+  ctx.effect(() => ctx.on('agent/created', async ({ agent }) => { await sync(agent) }), 'application-harness: agent tool visibility')
 }

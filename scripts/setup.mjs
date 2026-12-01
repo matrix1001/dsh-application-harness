@@ -21,9 +21,6 @@
  * under DSH_HOME; a legacy .dsh-applications directory is moved only after an
  * interactive confirmation. Both launchers use scripts/workspace.mjs.
  *
- * The user needs `@deepseek-ai/dsh` on PATH (or reachable through `npx`, or set
- * `DSH_BIN`). The web UI opens at http://127.0.0.1:3080.
- *
  * Usage:
  *   node scripts/setup.mjs                  # build + create/install the application-harness profile
  *   node scripts/setup.mjs --launch         # deprecated: boot via registry/PATH; use pnpm start

@@ -4,6 +4,8 @@ import { ApplicationRuntime } from '@matrix1001/dsh-application-harness-runtime'
 import { AppStore } from '@matrix1001/dsh-application-harness-store'
 import * as NotesPlugin from '../../../notes/host/src/index.ts'
 import * as TodoPlugin from '../src/index.ts'
+import { cappedRecord } from '../src/app.ts'
+import { TodoRepository } from '../src/app.ts'
 
 async function ready(runtime: ApplicationRuntime, id: string): Promise<void> {
   for (let index = 0; index < 50; index += 1) {
@@ -103,7 +105,7 @@ describe('todo application', () => {
       id: 'todo',
       name: '待办',
       description: '待办、截止日与优先级。',
-      version: '0.1.1-dev.0',
+      version: '0.1.2',
       generation: 2,
       data: { kind: 'unified', namespace: 'todo', schemaVersion: 1 },
       capabilities: ['storage', 'delegate'],
@@ -362,6 +364,125 @@ describe('todo delegation (WP4b)', () => {
     records.set(cancelledId, { ...records.get(cancelledId)!, status: 'ended', outcome: 'cancelled' })
     expect(await call('applyDelegationResult', { taskId, expectedVersion: 2, delegationId: cancelledId }))
       .toMatchObject({ status: 'failed', error: { code: 'app.delegation-no-result' } })
+    store.close()
+    await ctx.fiber.dispose()
+  })
+
+  it('bounds request receipts to the newest entries', () => {
+    expect(cappedRecord({ a: 1, b: 2, c: 3 }, 2)).toEqual({ b: 2, c: 3 })
+    expect(cappedRecord(undefined, 2)).toEqual({})
+  })
+
+  it('loads more than one task page, replays a receipt and refuses a deleted resolve', async () => {
+    const { ctx, runtime, store } = host()
+    const gated = store.openForMount('todo')
+    gated.attach({ appId: 'todo', use: async (_name: string, work: () => unknown) => await work() } as never)
+    const task = (index: number): Record<string, unknown> => ({
+      id: `t_${String(index)}`, title: `task ${String(index)}`, notes: '', dueDate: null,
+      assignee: 'me', priority: 2, completedAt: null, noteIds: [], createdAt: index, updatedAt: index, version: 1,
+    })
+    for (let index = 0; index < 501; index += 1) await gated.collections.open('tasks').put(`t_${String(index)}`, task(index))
+    await gated.collections.open('receipts').put('r1', 't_0')
+    await runtime.grant({ caller: { kind: 'app', appId: 'todo' }, capabilities: ['capability:storage'], grantedAt: at })
+    await TodoPlugin.apply(ctx)
+    await ready(runtime, 'todo')
+    const listed = await runtime.call({ kind: 'human' }, 'todo', 'listTasks', { includeCompleted: true })
+    if (listed.status !== 'success') throw new Error('listTasks failed')
+    expect((listed.result as unknown[]).length).toBe(501)
+    const replayed = await runtime.call({ kind: 'human' }, 'todo', 'createTask', { title: 'x', requestId: 'r1' })
+    expect(replayed).toMatchObject({ status: 'success', result: { id: 't_0' } })
+    const removed = await runtime.call({ kind: 'human' }, 'todo', 'deleteTask', { id: 't_5' })
+    expect(removed.status).toBe('success')
+    expect(await runtime.call({ kind: 'human' }, 'todo', 'resolveTask', { id: 't_5' }))
+      .toMatchObject({ status: 'failed', error: { code: 'app.not-found' } })
+    store.close()
+    await ctx.fiber.dispose()
+  })
+
+  it('migrates a pre-record document into task rows and keeps its receipts', async () => {
+    const { ctx, runtime, store } = host()
+    const access = { appId: 'todo', use: async <T>(_name: string, work: () => T | Promise<T>): Promise<T> => await work() }
+    const gated = store.openForMount('todo')
+    gated.attach(access as never)
+    const task = {
+      id: 't_legacy', title: 'legacy task', notes: '', dueDate: null, assignee: 'me', priority: 1,
+      completedAt: null, noteIds: [], createdAt: 1, updatedAt: 2, version: 1,
+    }
+    await gated.documents.put('document', { schemaVersion: 1, tasks: [task], receipts: { r1: 't_legacy' } }, { schemaVersion: 1 })
+    await runtime.grant({ caller: { kind: 'app', appId: 'todo' }, capabilities: ['capability:storage'], grantedAt: at })
+    await TodoPlugin.apply(ctx)
+    await ready(runtime, 'todo')
+    expect(await runtime.call({ kind: 'human' }, 'todo', 'listTasks', { includeCompleted: true }))
+      .toMatchObject({ status: 'success', result: [{ id: 't_legacy', title: 'legacy task' }] })
+    expect(await runtime.call({ kind: 'human' }, 'todo', 'createTask', { title: 'other', requestId: 'r1' }))
+      .toMatchObject({ status: 'success', result: { id: 't_legacy' } })
+    expect(await gated.documents.get('document')).toBeUndefined()
+    expect(await gated.collections.open('tasks').get('t_legacy')).toMatchObject({ value: { id: 't_legacy' } })
+    store.close()
+    await ctx.fiber.dispose()
+  })
+
+  it('fails closed on an unsupported pre-record todo document and keeps it', async () => {
+    for (const document of [
+      { schemaVersion: 0, tasks: [] },
+      { schemaVersion: 1, tasks: [{ title: 'missing id' }] },
+      { schemaVersion: 1, tasks: 'not a list' },
+    ]) {
+      const { ctx, store } = host()
+      const gated = store.openForMount('todo')
+      gated.attach({ appId: 'todo', use: async <T>(_name: string, work: () => T | Promise<T>): Promise<T> => await work() } as never)
+      await gated.documents.put('document', document, { schemaVersion: 1 })
+      const repository = new TodoRepository(gated)
+      await expect(repository.load()).rejects.toThrow(/unsupported pre-record document/u)
+      expect(await gated.documents.get('document')).toBeDefined()
+      store.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('migrates once when two loads race', async () => {
+    const { ctx, store } = host()
+    const gated = store.openForMount('todo')
+    gated.attach({ appId: 'todo', use: async <T>(_name: string, work: () => T | Promise<T>): Promise<T> => await work() } as never)
+    const task = {
+      id: 't_race', title: 'race', notes: '', dueDate: null, assignee: 'me', priority: 1,
+      completedAt: null, noteIds: [], createdAt: 1, updatedAt: 2, version: 1,
+    }
+    await gated.documents.put('document', { schemaVersion: 1, tasks: [task] }, { schemaVersion: 1 })
+    const repository = new TodoRepository(gated)
+    await Promise.all([repository.load(), repository.load()])
+    expect(await gated.documents.get('document')).toBeUndefined()
+    expect(await gated.collections.open('tasks').get('t_race')).toBeDefined()
+    store.close()
+    await ctx.fiber.dispose()
+  })
+
+  it('fails closed when a pre-record todo document and task rows coexist', async () => {
+    const { ctx, store } = host()
+    const gated = store.openForMount('todo')
+    gated.attach({ appId: 'todo', use: async <T>(_name: string, work: () => T | Promise<T>): Promise<T> => await work() } as never)
+    await gated.documents.put('document', { schemaVersion: 1, tasks: [] }, { schemaVersion: 1 })
+    await gated.collections.open('tasks').put('orphan', { id: 'orphan' })
+    const repository = new TodoRepository(gated)
+    await expect(repository.load()).rejects.toThrow(/both exist/u)
+    expect(await gated.documents.get('document')).toBeDefined()
+    store.close()
+    await ctx.fiber.dispose()
+  })
+
+  it('rejects a write from a repository whose task snapshot is stale', async () => {
+    const { ctx, store } = host()
+    const access = { appId: 'todo', use: async <T>(_name: string, work: () => T | Promise<T>): Promise<T> => await work() }
+    const left = new TodoRepository(store.openForMount('todo'))
+    const right = new TodoRepository(store.openForMount('todo'))
+    left.attach(access as never)
+    right.attach(access as never)
+    const opCtx = { notifyChanged: (): void => undefined } as never
+    await left.ensureLoaded()
+    const created = await left.create({ title: 'owned' }, opCtx)
+    await right.ensureLoaded()
+    await left.update(created.id, 1, { title: 'newer' }, opCtx)
+    await expect(right.update(created.id, 1, { title: 'stale' }, opCtx)).rejects.toThrow(/conflict/u)
     store.close()
     await ctx.fiber.dispose()
   })

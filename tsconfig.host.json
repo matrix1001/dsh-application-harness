@@ -2,31 +2,17 @@
   // Host aggregate (one of the two check units; see tsconfig.json). packages/client
   // type-checks in tsconfig.client.json: the two sides merge cordis Context under
   // the same keys, one program cannot see both.
+  //
+  // Reference-only aggregate: `files` is empty, so this program has no roots of
+  // its own — `tsc -b` only builds the referenced host projects. Test files are
+  // checked by tsconfig.tests.json; each package's sources are roots of its own
+  // project.
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
     "rewriteRelativeImportExtensions": false
   },
-  "include": [
-
-
-  ],
-  // Under packages/client a test file names the face it covers: `*.client.*`
-  // belongs to the Client aggregate, `*.host.spec.ts` to this one. The two
-  // suffixes are mutually exclusive, so each aggregate excludes the other's
-  // and the package test glob above needs no per-file entry.
-  "exclude": [
-    "packages/client/*/src/**",
-    "apps/*/view/src/**",
-    "packages/*/*/tests/**/*.client.ts",
-    "packages/*/*/tests/**/*.client.tsx",
-    "packages/*/*/tests/**/*.client.spec.ts",
-    "packages/*/*/tests/**/*.client.spec.tsx",
-    "apps/*/*/tests/**/*.client.ts",
-    "apps/*/*/tests/**/*.client.tsx",
-    "apps/*/*/tests/**/*.client.spec.ts",
-    "apps/*/*/tests/**/*.client.spec.tsx"
-  ],
+  "files": [],
   "references": [
     { "path": "./packages/typert/protocol" },
     { "path": "./packages/bundle/app-harness" },

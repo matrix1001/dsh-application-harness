@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   applyRetention, applySettingsPatch, assertEntryKind, assertSourceKind, attributeOf, backoffMs, clampText,
   decodeEntities, DEFAULT_SETTINGS, effectiveInterval, emptyDocument, entryBytes, entryTime, extractDescription, extractPageTitle,
-  familyInterval, groupEntries, hashText, hostOf, htmlToParagraphs, htmlToText, isDue, isSourceKind, newEntryId, newSourceId,
+  effectiveNeedRead, familyInterval, groupEntries, hashText, hostOf, htmlToParagraphs, htmlToText, isDue, isSourceKind, newEntryId, newSourceId,
   normalizeHttpUrl, normalizeInterval, normalizeRepo, parseFeed, parseGitHubReleasesHtml, parseInstant, parseOpml, plainText,
   queryEntries, reasonOf, summarizeEntry, tagAttribute, tagText, upsertEntries,
 } from '../src/model.ts'
@@ -17,6 +17,7 @@ function source(overrides: Partial<Source> = {}): Source {
     name: 'Feed',
     url: 'https://feed.test/rss',
     enabled: true,
+    needRead: true,
     intervalMs: 60_000,
     config: {},
     removed: false,
@@ -135,7 +136,7 @@ describe('inbox model URL and repository helpers', () => {
   it('maps the family cadence and builds an empty document', () => {
     expect(familyInterval(settings, 'github')).toBe(settings.githubRefreshMs)
     expect(familyInterval(settings, 'rss')).toBe(settings.feedRefreshMs)
-    expect(emptyDocument()).toEqual({ schemaVersion: 2, sources: [], entries: [], settings })
+    expect(emptyDocument()).toEqual({ schemaVersion: 3, sources: [], entries: [], settings })
   })
 })
 
@@ -381,7 +382,8 @@ describe('inbox model entries', () => {
   it('summarizes, times and sizes entries', () => {
     const published = entry({ publishedAt: 5, fetchedAt: 10 })
     const fetched = entry({ id: 'e2', fetchedAt: 10 })
-    expect(summarizeEntry(published)).not.toHaveProperty('content')
+    expect(summarizeEntry(published, true)).toMatchObject({ needRead: true })
+    expect(summarizeEntry(published, true)).not.toHaveProperty('content')
     expect(entryTime(published)).toBe(5)
     expect(entryTime(fetched)).toBe(10)
     expect(entryBytes(published)).toBe(Buffer.byteLength(JSON.stringify(published), 'utf8'))
@@ -447,6 +449,20 @@ describe('inbox model retention', () => {
     const result = applyRetention(entries, { ...settings, retentionDays: 0, maxEntries: 1, maxBytes: 0 }, now)
     expect(result.entries.map(candidate => candidate.id)).toEqual(['b'])
   })
+
+  it('keeps the survivors in their original order after one-pass pruning', () => {
+    const entries = [
+      entry({ id: 'unread-new', fetchedAt: 2 }),
+      entry({ id: 'read-old', readAt: 1 }),
+      entry({ id: 'unread-old', fetchedAt: 1 }),
+      entry({ id: 'read-new', readAt: 2 }),
+      entry({ id: 'favorite', readAt: 0, favorite: true }),
+    ]
+    const result = applyRetention(entries, { ...settings, retentionDays: 0, maxEntries: 3, maxBytes: 0 }, now)
+    // Read entries are the pruning surface, but the survivors stay in input order.
+    expect(result.entries.map(candidate => candidate.id)).toEqual(['unread-new', 'unread-old', 'favorite'])
+    expect(result.removed).toBe(2)
+  })
 })
 
 describe('inbox model queries', () => {
@@ -461,7 +477,7 @@ describe('inbox model queries', () => {
 
   it('counts, sorts and paginates', () => {
     const result = queryEntries(entries, sources, { view: 'inbox' })
-    expect(result.counts).toEqual({ unread: 3, unseen: 4, saved: 1, all: 5 })
+    expect(result.counts).toEqual({ unread: 3, needRead: 3, unseen: 4, saved: 1, all: 5 })
     expect(result.total).toBe(5)
     expect(result.entries.map(item => item.id)).toEqual(['e4', 'e1', 'e2', 'e3', 'e5'])
     expect(result.entries[0]).not.toHaveProperty('content')
@@ -551,6 +567,50 @@ describe('inbox model groups', () => {
     expect(groupEntries(entries, sources, { view: 'inbox' }, 99).groups[0]?.entries).toHaveLength(3)
     expect(groupEntries(entries, sources, { view: 'inbox' }, Number.NaN).groups[0]?.entries).toHaveLength(3)
     expect(groupEntries([], sources, { view: 'inbox' })).toMatchObject({ groups: [], total: 0, totalGroups: 0, filteredUnread: 0 })
+  })
+})
+
+describe('inbox model need-read', () => {
+  const sources = [source({ id: 'need', needRead: true }), source({ id: 'browse', needRead: false })]
+  const entries = [
+    entry({ id: 'a', sourceId: 'need', fetchedAt: 10 }),
+    entry({ id: 'b', sourceId: 'browse', fetchedAt: 20 }),
+    entry({ id: 'c', sourceId: 'browse', needReadOverride: true, fetchedAt: 30 }),
+    entry({ id: 'd', sourceId: 'need', needReadOverride: false, fetchedAt: 40 }),
+    entry({ id: 'm', sourceKind: 'manual', fetchedAt: 50 }),
+  ]
+
+  it('derives the effective decision from the entry override or the source', () => {
+    const byId = new Map(sources.map(item => [item.id, item]))
+    expect(effectiveNeedRead(entries[0]!, byId)).toBe(true)
+    expect(effectiveNeedRead(entries[1]!, byId)).toBe(false)
+    expect(effectiveNeedRead(entries[2]!, byId)).toBe(true)
+    expect(effectiveNeedRead(entries[3]!, byId)).toBe(false)
+    expect(effectiveNeedRead(entries[4]!, byId)).toBe(true)
+  })
+
+  it('counts and filters the actionable unread subset', () => {
+    const all = queryEntries(entries, sources, { view: 'inbox' })
+    expect(all.counts).toEqual({ unread: 5, needRead: 3, unseen: 5, saved: 0, all: 5 })
+    expect(all.entries.map(item => [item.id, item.needRead])).toEqual([
+      ['m', true], ['d', false], ['c', true], ['b', false], ['a', true],
+    ])
+    const actionable = queryEntries(entries, sources, { view: 'inbox', needRead: true })
+    expect(actionable.entries.map(item => item.id)).toEqual(['m', 'c', 'a'])
+    expect(actionable.filteredNeedRead).toBe(3)
+
+    const grouped = groupEntries(entries, sources, { view: 'inbox' })
+    expect(grouped.groups.map(group => [group.sourceId, group.unread, group.needRead])).toEqual([
+      [undefined, 1, 1], ['need', 2, 1], ['browse', 2, 1],
+    ])
+  })
+
+  it('orders actionable groups before a newer browse-only group', () => {
+    const ordered = groupEntries([
+      entry({ id: 'need-old', sourceId: 'need', fetchedAt: 10 }),
+      entry({ id: 'browse-new', sourceId: 'browse', fetchedAt: 100 }),
+    ], [source({ id: 'need', needRead: true }), source({ id: 'browse', needRead: false })], { view: 'inbox' })
+    expect(ordered.groups.map(group => group.sourceId)).toEqual(['need', 'browse'])
   })
 })
 

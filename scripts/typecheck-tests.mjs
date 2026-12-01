@@ -17,6 +17,12 @@
  * the gate with the difference, and `--update-fixture-baseline` records the
  * new baseline as a deliberate part of that port.
  *
+ * The include guard parses `tsconfig.tests.json` through the TypeScript config
+ * API and fails when the resulting program names no file under `apps/`. The
+ * apps' own host/view programs include `src` only, so that one include list is
+ * the only place their test files are typechecked; dropping it would leave
+ * them running under vitest while typechecking nowhere.
+ *
  * Fail-closed (audit C-I2): a nonzero tsc exit fails UNLESS it is provably a
  * clean diagnostic report — the process was not killed by a signal, the
  * output carries no crash marker (OOM, segfault, internal error), and at
@@ -28,18 +34,21 @@
  * logic against canned outputs (including a child-process crash simulation)
  * and aborts with exit 1 if the wrapper itself regresses.
  *
- * Usage: node scripts/typecheck-tests.mjs [--self-test] [--update-fixture-baseline]
+ * Usage: node scripts/typecheck-tests.mjs [--self-test] [--update-fixture-baseline] [--assert-tests-program]
  *   --self-test                  run the self-test alone (no tsc run) and exit by its result.
  *   --update-fixture-baseline    record the current fixture diagnostics after a deliberate platform port.
+ *   --assert-tests-program       parse the tests config and assert it covers app tests (no tsc run).
  */
 import { spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { relative, resolve, sep } from 'node:path'
+import ts from 'typescript'
 
 const repoRoot = resolve(new URL('..', import.meta.url).pathname)
 const thisScript = resolve(new URL(import.meta.url).pathname)
 const tsc = resolve(repoRoot, 'node_modules/typescript/bin/tsc')
 const BASELINE = resolve(repoRoot, 'scripts/platform-fixture-diagnostics.json')
+const TESTS_CONFIG = resolve(repoRoot, 'tsconfig.tests.json')
 
 /**
  * Crash markers that make any nonzero exit a hard failure: a partial run's
@@ -48,20 +57,53 @@ const BASELINE = resolve(repoRoot, 'scripts/platform-fixture-diagnostics.json')
  */
 const CRASH_MARKERS = /(fatal error|heap out of memory|allocation failed|out of memory|segmentation fault|internal error)/i
 
-/** The fixture-diagnostic fingerprint: total count plus a TS-code histogram. */
+/**
+ * The fixture-diagnostic fingerprint: total count, a TS-code histogram, and
+ * one exact `file(line):code` signature per diagnostic. The count/histogram
+ * alone would let a port swap one fixture error for another; the signatures
+ * make that a visible difference that has to be re-recorded deliberately.
+ */
 function fingerprint(lines) {
   const codes = {}
+  const signatures = new Set()
   for (const line of lines) {
-    const match = /error (TS\d+)/u.exec(line)
+    const match = /^(.*?)\((\d+),\d+\): error (TS\d+)/u.exec(line)
     if (match === null) continue
-    codes[match[1]] = (codes[match[1]] ?? 0) + 1
+    codes[match[3]] = (codes[match[3]] ?? 0) + 1
+    signatures.add(`${match[1]}(${match[2]}):${match[3]}`)
   }
-  return { count: lines.length, codes: Object.fromEntries(Object.entries(codes).sort(([a], [b]) => a.localeCompare(b))) }
+  return {
+    count: lines.length,
+    codes: Object.fromEntries(Object.entries(codes).sort(([a], [b]) => a.localeCompare(b))),
+    signatures: [...signatures].sort(),
+  }
 }
 
 /** Whether two fingerprints describe the same fixture noise. */
 function sameFingerprint(left, right) {
   return JSON.stringify(left) === JSON.stringify(right)
+}
+
+/**
+ * Assert that the tests program still names the applications' test files.
+ * @param configPath - the tests config to parse; the repo's own by default.
+ */
+function assertAppsTestsIncluded(configPath = TESTS_CONFIG) {
+  const configDiagnostics = []
+  const parsed = ts.getParsedCommandLineOfConfigFile(configPath, {}, {
+    ...ts.sys,
+    onUnRecoverableConfigFileDiagnostic: (diagnostic) => { configDiagnostics.push(diagnostic) },
+  })
+  const appsFiles = parsed?.fileNames.filter((fileName) =>
+    relative(repoRoot, fileName).split(sep).join('/').startsWith('apps/')) ?? []
+  if (appsFiles.length === 0) {
+    const detail = configDiagnostics
+      .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, ' '))
+      .join('; ')
+    console.error(`typecheck-tests: tests program must include apps/*/*/tests/** — ${configPath} names no app test file${detail === '' ? '' : ` (${detail})`}`)
+    process.exit(1)
+  }
+  console.log(`typecheck-tests: tests program includes ${appsFiles.length} app test file(s).`)
 }
 
 /** Read the recorded fixture-diagnostic baseline, or undefined. */
@@ -109,7 +151,7 @@ function decide(result, baseline) {
     return { green: false, ours: ours.length, message: `typecheck-tests: ${ours.length} type error(s) outside the platform fixture — failing.` }
   }
   if (fixture.length === 0) {
-    return { green: true, ours: 0, fixture: { count: 0, codes: {} }, message: 'typecheck-tests: OK — no errors.' }
+    return { green: true, ours: 0, fixture: { count: 0, codes: {}, signatures: [] }, message: 'typecheck-tests: OK — no errors.' }
   }
   const print = fingerprint(fixture)
   if (baseline !== undefined && sameFingerprint(print, baseline)) {
@@ -139,17 +181,38 @@ if (process.argv.includes('--self-test-child-crash')) {
 }
 
 if (process.argv.includes('--update-fixture-baseline')) {
+  assertAppsTestsIncluded()
   const env = { ...process.env }
   delete env.npm_command
   const result = spawnSync(process.execPath, [tsc, '-p', 'tsconfig.tests.json'], { cwd: repoRoot, env, encoding: 'utf8' })
+  const verdict = decide(result, undefined)
+  // The update action must be as fail-closed as the gate itself: recording
+  // from a crashed/truncated run or from a tree that still has our own type
+  // errors would freeze a wrong fact into the baseline.
+  if (verdict.ours === -1) {
+    console.error(verdict.message)
+    process.exit(1)
+  }
+  if (verdict.ours > 0) {
+    console.error(`typecheck-tests: ${verdict.ours} type error(s) outside the platform fixture still exist; fix them before recording the fixture baseline.`)
+    process.exit(1)
+  }
   const raw = `${result.stdout ?? ''}${result.stderr ?? ''}`
   const fixture = raw.split('\n').filter((line) => {
     const header = /^(.*?)\(\d+,\d+\): error TS/.exec(line)
     return header !== null && header[1].startsWith('.platform-src')
   })
   const next = fingerprint(fixture)
+  console.log(`typecheck-tests: recording ${next.count} fixture diagnostic(s):`)
+  for (const signature of next.signatures) console.log(`  ${signature}`)
   writeFileSync(BASELINE, `${JSON.stringify(next, undefined, 2)}\n`)
   console.log(`typecheck-tests: recorded ${next.count} platform-fixture diagnostic(s) in ${BASELINE}`)
+  process.exit(0)
+}
+
+if (process.argv.includes('--assert-tests-program')) {
+  const configArg = process.argv.find((arg) => arg.startsWith('--tests-config='))
+  assertAppsTestsIncluded(configArg === undefined ? TESTS_CONFIG : resolve(repoRoot, configArg.slice('--tests-config='.length)))
   process.exit(0)
 }
 
@@ -160,8 +223,8 @@ if (process.argv.includes('--self-test')) {
     ['killed by signal', decide({ status: null, signal: 'SIGSEGV', stdout: '', stderr: '' }), false],
     ['config error (no file location header)', decide({ status: 1, signal: null, stdout: "error TS5023: Unknown compiler option 'nope'.\n", stderr: '' }), false],
     ['our own error', decide({ status: 1, signal: null, stdout: 'packages/client/chrome/tests/x.spec.ts(3,4): error TS2322: bad\n', stderr: '' }), false],
-    ['only recorded platform-fixture noise', decide({ status: 1, signal: null, stdout: '.platform-src/dsh-x/src/a.ts(1,2): error TS1234: nope\n', stderr: '' }, { count: 1, codes: { TS1234: 1 } }), true],
-    ['changed platform-fixture noise', decide({ status: 1, signal: null, stdout: '.platform-src/dsh-x/src/a.ts(1,2): error TS9999: nope\n', stderr: '' }, { count: 1, codes: { TS1234: 1 } }), false],
+    ['only recorded platform-fixture noise', decide({ status: 1, signal: null, stdout: '.platform-src/dsh-x/src/a.ts(1,2): error TS1234: nope\n', stderr: '' }, { count: 1, codes: { TS1234: 1 }, signatures: ['.platform-src/dsh-x/src/a.ts(1):TS1234'] }), true],
+    ['changed platform-fixture noise', decide({ status: 1, signal: null, stdout: '.platform-src/dsh-x/src/a.ts(1,2): error TS9999: nope\n', stderr: '' }, { count: 1, codes: { TS1234: 1 }, signatures: ['.platform-src/dsh-x/src/a.ts(1):TS1234'] }), false],
     ['clean success', decide({ status: 0, signal: null, stdout: '', stderr: '' }), true],
   ]
   let failed = 0
@@ -204,6 +267,9 @@ if (process.argv.includes('--self-test')) {
     process.exit(1)
   }
 }
+
+// ── Include guard: an apps include regression fails before tsc runs. ─────────
+assertAppsTestsIncluded()
 
 // ── The real run ─────────────────────────────────────────────────────────────
 const env = { ...process.env }

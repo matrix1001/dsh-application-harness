@@ -4,7 +4,7 @@
  * @module @matrix1001/dsh-application-harness-client-applications/client/StatusBadge
  */
 import type { ReactNode } from 'react'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { Activation, AppReason, AppStatus, RuntimeState } from '@matrix1001/dsh-application-harness-host-bridge/client'
 import { RUNTIME_KEYS } from './model.ts'
 import { reasonLabel } from './reason.ts'

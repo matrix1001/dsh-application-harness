@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useVirtualizer } from '@tanstack/react-virtual'
 import type { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { type ApplicationViewProps } from '@matrix1001/dsh-application-harness-client-applications/client'
-import { EmptyState, LocalFailure, ReadFailure, TabBar, failureKindOf, hasAppCode, outcomeFailure, outcomeMessage, outcomeValue, useConfirm, useModalFocus, useUiChoice, useUiField, type FailureKind } from '@matrix1001/dsh-application-harness-client-chrome'
+import { EmptyState, LocalFailure, NoticeLayer, ReadFailure, TabBar, failureKindOf, hasAppCode, outcomeFailure, outcomeMessage, outcomeValue, useConfirm, useModalFocus, useNotice, useScrollMemory, useUiChoice, useUiField, useViewportReport, type FailureKind } from '@matrix1001/dsh-application-harness-client-chrome'
 import { ObjectReference } from '@matrix1001/dsh-application-harness-client-object-reference'
 import { NS } from './locales.ts'
 import css from './TodoView.module.css'
@@ -114,13 +115,6 @@ function dueClass(task: Task, todayIso: string): string {
   if (task.dueDate < todayIso) return css.overdue ?? ''
   if (task.dueDate === todayIso) return css.dueToday ?? ''
   return ''
-}
-
-/** The priority tone used by the row/card dot (kept as a secondary cue). */
-function priorityClass(priority: Task['priority']): string {
-  if (priority === 1) return css.priorityHigh ?? ''
-  if (priority === 2) return css.priorityMedium ?? ''
-  return css.priorityLow ?? ''
 }
 
 /** The tone of the visible priority badge; the label itself carries the meaning. */
@@ -268,13 +262,6 @@ function TaskSide({ task, t }: { task: Task; t: TodoTranslate }) {
     <span className={css.side}>
       {task.assignee === 'agent' ? <span className={css.agentChip} data-assignee="agent">{t('view.agent')}</span> : null}
       <PriorityBadge task={task} t={t} />
-      {/* The dot repeats the badge's meaning visually and is decorative. */}
-      <i
-        className={`${css.priorityDot} ${priorityClass(task.priority)}`}
-        data-priority={task.priority}
-        aria-hidden="true"
-        title={`${t('view.priority')} · ${priorityLabel(t, task.priority)}`}
-      />
     </span>
   )
 }
@@ -328,7 +315,7 @@ function BoardCard({ task, t, todayIso, running, onOpen, onToggle }: {
 }
 
 /** One row in the list layout. */
-function TableRow({ task, t, todayIso, running, onOpen, onToggle }: {
+const TableRow = memo(function TableRow({ task, t, todayIso, running, onOpen, onToggle }: {
   task: Task
   t: TodoTranslate
   todayIso: string
@@ -364,7 +351,7 @@ function TableRow({ task, t, todayIso, running, onOpen, onToggle }: {
       </span>
     </div>
   )
-}
+})
 
 /** The registered page. */
 export function TodoPage({ locale, ...props }: TodoPageProps) {
@@ -376,10 +363,11 @@ export function TodoPage({ locale, ...props }: TodoPageProps) {
 }
 
 /** The todo page: today, all todos, and an explicit-save detail drawer. */
-export function TodoView({ call, running, onChanged, pageContext, registerLeaveGuard, navigation, route, ui, delegation: delegationFace, openManagement, t }: TodoViewProps) {
+export function TodoView({ call, running, onChanged, pageContext, registerLeaveGuard, navigation, route, ui, delegation: delegationFace, viewport, openManagement, t }: TodoViewProps) {
   const [tasks, setTasks] = useState<Task[]>([])
   const [loaded, setLoaded] = useState(false)
   const [page, setPage] = useUiChoice<Page>(ui, 'page', ['today', 'tasks'], 'today')
+  useViewportReport(viewport, `todo:${page}`, loaded)
   const [layout, setLayout] = useUiChoice<Layout>(ui, 'layout', ['board', 'list'], 'board')
   const [layoutExplicit, setLayoutExplicit] = useUiField<boolean>(ui, 'layoutExplicit', false, (value): value is boolean => typeof value === 'boolean')
   const [priorityFilter, setPriorityFilter] = useUiChoice<PriorityFilter>(ui, 'priorityFilter', ['', '1', '2', '3'], '')
@@ -387,7 +375,7 @@ export function TodoView({ call, running, onChanged, pageContext, registerLeaveG
   const [quickTitle, setQuickTitle] = useState('')
   const [draft, setDraft] = useState<Task>()
   const [saved, setSaved] = useState<Task>()
-  const [status, setStatus] = useState<string>()
+  const { notice: toast, notify } = useNotice()
   const [error, setError] = useState<string>()
   const [errorPermission, setErrorPermission] = useState(false)
   const fail = (outcome: Outcome, fallback: string): void => {
@@ -418,7 +406,6 @@ export function TodoView({ call, running, onChanged, pageContext, registerLeaveG
   const [readFailure, setReadFailure] = useState<ReadFailureInfo>()
   const [refreshFailure, setRefreshFailure] = useState<ReadFailureInfo>()
   const [detailError, setDetailError] = useState<DetailFailure>()
-  const [deleted, setDeleted] = useState<{ id: string; title: string }>()
   const [conflict, setConflict] = useState<string>()
   const detailRef = useRef<HTMLElement>(null)
   const titleRef = useRef<HTMLInputElement>(null)
@@ -433,6 +420,8 @@ export function TodoView({ call, running, onChanged, pageContext, registerLeaveG
   const [reportExpanded, setReportExpanded] = useState(false)
   /** The task whose delegation the detail drawer currently shows (for change re-reads). */
   const detailTaskId = useRef('')
+  /** The newest open request; a slower getTask must not replace a newer draft. */
+  const openSeq = useRef(0)
   const [noteQuery, setNoteQuery] = useState('')
   const [noteResults, setNoteResults] = useState<NoteSummary[]>([])
   const [noteSearchUnavailable, setNoteSearchUnavailable] = useState(false)
@@ -440,7 +429,12 @@ export function TodoView({ call, running, onChanged, pageContext, registerLeaveG
   const [narrow, setNarrow] = useState(false)
   const pageRef = useRef<HTMLDivElement>(null)
   const boardRef = useRef<HTMLDivElement>(null)
+  const todoListRef = useRef<HTMLDivElement>(null)
+  useScrollMemory(todoListRef, { key: `todo:${page}:${layout}`, ready: loaded })
   const quickBusy = useRef(false)
+  const [saving, setSaving] = useState(false)
+  const savingRef = useRef(false)
+  const createSeq = useRef(0)
   const columnRefs = useRef<Record<string, HTMLElement | null>>({})
   const tRef = useRef(t)
   tRef.current = t
@@ -512,14 +506,8 @@ export function TodoView({ call, running, onChanged, pageContext, registerLeaveG
     if (narrow && !layoutExplicit && layout === 'board') setLayout('list')
   }, [narrow, layoutExplicit, layout, setLayout])
 
-  // The undo offer is short-lived; deleting again replaces it.
-  useEffect(() => {
-    if (deleted === undefined) return undefined
-    const timer = window.setTimeout(() => { setDeleted(undefined) }, UNDO_MS)
-    return () => { window.clearTimeout(timer) }
-  }, [deleted])
-
   const closeDetail = useCallback(() => {
+    openSeq.current += 1
     setDraft(undefined)
     setSaved(undefined)
     detailTaskId.current = ''
@@ -551,7 +539,9 @@ export function TodoView({ call, running, onChanged, pageContext, registerLeaveG
 
   const openTask = useCallback(async (id: string) => {
     if (!(await confirmDiscard())) return
+    const seq = ++openSeq.current
     const outcome = await call('getTask', { id })
+    if (seq !== openSeq.current) return
     const task = outcomeValue<Task>(outcome)
     if (task === undefined) {
       setDraft(undefined)
@@ -563,7 +553,6 @@ export function TodoView({ call, running, onChanged, pageContext, registerLeaveG
     setDraft(task)
     setSaved(task)
     setConflict(undefined)
-    setStatus(undefined)
     setError(undefined)
     setDetailError(undefined)
     detailTaskId.current = task.id
@@ -577,6 +566,7 @@ export function TodoView({ call, running, onChanged, pageContext, registerLeaveG
 
   const openNew = useCallback(async () => {
     if (!(await confirmDiscard())) return
+    openSeq.current += 1
     const initial: Task = {
       id: '',
       title: '',
@@ -593,7 +583,6 @@ export function TodoView({ call, running, onChanged, pageContext, registerLeaveG
     setDraft(initial)
     setSaved(initial)
     setConflict(undefined)
-    setStatus(undefined)
     setError(undefined)
     setDetailError(undefined)
     detailTaskId.current = ''
@@ -681,11 +670,10 @@ export function TodoView({ call, running, onChanged, pageContext, registerLeaveG
       }
       setQuickTitle('')
       setError(undefined)
-      await load()
     } finally {
       quickBusy.current = false
     }
-  }, [call, load, quickTitle, t, todayIso])
+  }, [call, quickTitle, t, todayIso])
 
   const toggleTask = useCallback(async (task: Task) => {
     const outcome = await call('updateTask', {
@@ -699,8 +687,7 @@ export function TodoView({ call, running, onChanged, pageContext, registerLeaveG
       return
     }
     setError(undefined)
-    await load()
-  }, [call, load, t])
+  }, [call, t])
 
   /** Create a pending delegation and offer it to the human's send dialog. */
   const startDelegation = useCallback(async (taskId: string) => {
@@ -769,7 +756,7 @@ export function TodoView({ call, running, onChanged, pageContext, registerLeaveG
     setDraft(task)
     setSaved(task)
     setDelegationApplied(true)
-    setStatus(t('delegation.applied'))
+    notify({ text: t('delegation.applied'), anchor: { 'data-todo-status': '' } })
   }, [call, t])
 
   const save = useCallback(async () => {
@@ -780,35 +767,77 @@ export function TodoView({ call, running, onChanged, pageContext, registerLeaveG
       setDetailError({ title: t('view.titleRequired') })
       return
     }
-    setDetailError(undefined)
-    const patch = {
-      title,
-      notes: draft.notes,
-      dueDate: draft.dueDate,
-      assignee: draft.assignee,
-      priority: draft.priority,
-      noteIds: draft.noteIds,
+    if (savingRef.current) return
+    savingRef.current = true
+    setSaving(true)
+    try {
+      setDetailError(undefined)
+      const patch = {
+        title,
+        notes: draft.notes,
+        dueDate: draft.dueDate,
+        assignee: draft.assignee,
+        priority: draft.priority,
+        noteIds: draft.noteIds,
+      }
+      const outcome = draft.id === ''
+        ? await call('createTask', { ...patch, requestId: `todo-create-${String(++createSeq.current)}` })
+        : await call('updateTask', {
+            id: draft.id,
+            expectedVersion: draft.version,
+            ...patch,
+            completed: draft.completedAt !== null,
+          })
+      const task = outcomeValue<Task>(outcome)
+      if (task === undefined) {
+        if (hasAppCode(outcome, 'stale-version')) { setConflict(t('view.conflict')); return }
+        failInDetail(outcome, t('view.saveFailed'))
+        return
+      }
+      setConflict(undefined)
+      closeDetail()
+      notify({ text: t('view.saved'), anchor: { 'data-todo-status': '' } })
+      setError(undefined)
+    } finally {
+      savingRef.current = false
+      setSaving(false)
     }
-    const outcome = draft.id === ''
-      ? await call('createTask', patch)
-      : await call('updateTask', {
-          id: draft.id,
-          expectedVersion: draft.version,
-          ...patch,
-          completed: draft.completedAt !== null,
-        })
-    const task = outcomeValue<Task>(outcome)
-    if (task === undefined) {
+  }, [call, closeDetail, draft, t])
+
+  /** Complete/reopen from the detail drawer, writing immediately like the row. */
+  const toggleDraftComplete = useCallback(async (): Promise<void> => {
+    if (draft === undefined) return
+    const completed = draft.completedAt === null
+    const outcome = await call('updateTask', {
+      id: draft.id,
+      expectedVersion: draft.version,
+      completed,
+    })
+    if (outcome.status !== 'success') {
       if (hasAppCode(outcome, 'stale-version')) { setConflict(t('view.conflict')); return }
       failInDetail(outcome, t('view.saveFailed'))
       return
     }
+    const task = outcomeValue<Task>(outcome)
+    const persisted = task?.completedAt ?? (completed ? Date.now() : null)
+    const version = task?.version ?? draft.version
+    // Only the completion was written: keep the other unsaved edits and the
+    // dirty flag, and advance the expected version for the next save.
+    setDraft({ ...draft, completedAt: persisted, version })
+    setSaved(current => current === undefined ? current : { ...current, completedAt: persisted, version })
     setConflict(undefined)
-    closeDetail()
-    setStatus(t('view.saved'))
+    setDetailError(undefined)
+  }, [call, draft, t])
+
+  const restoreDeleted = useCallback(async (id: string): Promise<void> => {
+    const outcome = await call('restoreTask', { id })
+    if (outcome.status !== 'success') {
+      fail(outcome, t('view.saveFailed'))
+      return
+    }
     setError(undefined)
-    await load()
-  }, [call, closeDetail, draft, load, t])
+    notify({ text: t('view.restored'), anchor: { 'data-todo-status': '' } })
+  }, [call, notify, t])
 
   const remove = useCallback(async () => {
     /* v8 ignore next -- delete is only rendered for a saved task */
@@ -819,26 +848,19 @@ export function TodoView({ call, running, onChanged, pageContext, registerLeaveG
       failInDetail(outcome, t('view.deleteFailed'))
       return
     }
-    setDeleted({ id: draft.id, title: draft.title })
-    setStatus(undefined)
     setError(undefined)
+    notify({
+      text: t('view.deletedNotice', { title: draft.title }),
+      anchor: { 'data-todo-undo': '' },
+      durationMs: UNDO_MS,
+      actions: [{
+        label: t('view.undo'),
+        anchor: { 'data-todo-undo-action': '' },
+        onClick: () => { void restoreDeleted(draft.id) },
+      }],
+    })
     closeDetail()
-    await load()
-  }, [call, closeDetail, draft, load, t])
-
-  const undoRemove = useCallback(async () => {
-    /* v8 ignore next -- undo is only rendered while an offer exists */
-    if (deleted === undefined) return
-    const outcome = await call('restoreTask', { id: deleted.id })
-    if (outcome.status !== 'success') {
-      fail(outcome, t('view.saveFailed'))
-      return
-    }
-    setDeleted(undefined)
-    setError(undefined)
-    setStatus(t('view.restored'))
-    await load()
-  }, [call, deleted, load, t])
+  }, [call, closeDetail, draft, notify, restoreDeleted, t])
 
   const findNotes = useCallback(async () => {
     const needle = noteQuery.trim()
@@ -877,6 +899,15 @@ export function TodoView({ call, running, onChanged, pageContext, registerLeaveG
     return task.notes.toLocaleLowerCase().includes(needle)
   }).sort(compareTasks), [needle, priorityFilter, tasks])
 
+  const virtualizeTasks = layout === 'list' && visibleTasks.length > 60
+  const taskVirtualizer = useVirtualizer({
+    count: visibleTasks.length,
+    getScrollElement: () => (todoListRef.current?.clientHeight ?? 0) > 0 ? todoListRef.current : null,
+    estimateSize: () => 58,
+    overscan: 8,
+    initialRect: { width: 900, height: 640 },
+  })
+
   const todayGroups = useMemo(() => {
     const upcomingEnd = addDays(todayIso, 7)
     return {
@@ -893,7 +924,7 @@ export function TodoView({ call, running, onChanged, pageContext, registerLeaveG
 
   const todaySections = [
     { id: 'overdue', title: t('view.overdue'), tasks: todayGroups.overdue },
-    { id: 'today', title: t('view.today'), tasks: todayGroups.today },
+    { id: 'today', title: t('view.sectionToday'), tasks: todayGroups.today },
     { id: 'upcoming', title: t('view.upcoming'), tasks: todayGroups.upcoming },
     { id: 'completed', title: t('view.completedToday'), tasks: todayGroups.completed },
   ]
@@ -928,7 +959,6 @@ export function TodoView({ call, running, onChanged, pageContext, registerLeaveG
             setPage(id as Page)
             setPriorityFilter('')
             setQuery('')
-            setStatus(undefined)
           }}
           tools={(
             <>
@@ -1086,7 +1116,7 @@ export function TodoView({ call, running, onChanged, pageContext, registerLeaveG
               </div>
             </div>
           ) : (
-            <div className={css.scroll} data-todo-view>
+            <div className={css.scroll} data-todo-view ref={todoListRef}>
               <div className={`${css.inner} ${css.innerWide}`}>
                 <header className={css.pageHead}>
                   <div>
@@ -1140,7 +1170,47 @@ export function TodoView({ call, running, onChanged, pageContext, registerLeaveG
                       <span role="columnheader">{t('view.columnStatus')}</span>
                     </div>
                     {visibleTasks.length === 0 ? (
-                      <EmptyState compact title={t('view.noMatching')} body={t('view.noMatchingHint')} data-todo-list-empty />
+                      <EmptyState
+                        compact
+                        title={filtersActive ? t('view.noMatching') : t('view.tasksEmpty')}
+                        body={filtersActive ? t('view.noMatchingHint') : t('view.tasksEmptyHint')}
+                        action={filtersActive
+                          ? <button type="button" className={css.button} onClick={() => { setQuery(''); setPriorityFilter('') }} data-todo-list-clear-filters>{t('view.clearFilters')}</button>
+                          : <button type="button" className={css.button} onClick={openNew} data-todo-list-empty-new>{t('view.newTask')}</button>}
+                        data-todo-list-empty
+                      />
+                    ) : virtualizeTasks ? (
+                      <div style={{ height: taskVirtualizer.getTotalSize(), position: 'relative' }} data-todo-virtual>
+                        {taskVirtualizer.getVirtualItems().length > 0
+                          ? taskVirtualizer.getVirtualItems().map((item) => {
+                            const task = visibleTasks[item.index]
+                            if (task === undefined) return null
+                            return (
+                              <div key={task.id} style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${item.start}px)` }}>
+                                <TableRow
+                                  task={task}
+                                  t={t}
+                                  todayIso={todayIso}
+                                  running={running}
+                                  onOpen={id => { void openTask(id) }}
+                                  onToggle={taskToToggle => { void toggleTask(taskToToggle) }}
+                                />
+                              </div>
+                            )
+                          })
+                          : visibleTasks.slice(0, 20).map((task, index) => (
+                            <div key={task.id} style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${String(index * 58)}px)` }}>
+                              <TableRow
+                                task={task}
+                                t={t}
+                                todayIso={todayIso}
+                                running={running}
+                                onOpen={id => { void openTask(id) }}
+                                onToggle={taskToToggle => { void toggleTask(taskToToggle) }}
+                              />
+                            </div>
+                          ))}
+                      </div>
                     ) : visibleTasks.map(task => (
                       <TableRow
                         key={task.id}
@@ -1168,7 +1238,7 @@ export function TodoView({ call, running, onChanged, pageContext, registerLeaveG
                           data-board-column-head={column.id}
                           onClick={() => {
                             const target = columnRefs.current[column.id]
-                            if (target !== null && target !== undefined) boardRef.current?.scrollTo({ left: target.offsetLeft, behavior: 'smooth' })
+                            if (target !== null && target !== undefined) boardRef.current?.scrollTo?.({ left: target.offsetLeft, behavior: 'smooth' })
                           }}
                         >
                           <span className={css.columnTitle}>{column.title}</span>
@@ -1517,9 +1587,7 @@ export function TodoView({ call, running, onChanged, pageContext, registerLeaveG
                     <button
                       type="button"
                       className={css.button}
-                      onClick={() => {
-                        setDraft({ ...draft, completedAt: draft.completedAt === null ? Date.now() : null })
-                      }}
+                      onClick={() => { void toggleDraftComplete() }}
                       data-todo-complete
                     >
                       {draft.completedAt === null ? t('view.complete') : t('view.reopen')}
@@ -1533,7 +1601,7 @@ export function TodoView({ call, running, onChanged, pageContext, registerLeaveG
                     type="button"
                     className={`${css.button} ${css.primary}`}
                     onClick={() => { void save() }}
-                    disabled={running || !dirty || conflict !== undefined}
+                    disabled={running || saving || !dirty || conflict !== undefined}
                     data-todo-save
                   >
                     {t('view.save')}
@@ -1546,13 +1614,7 @@ export function TodoView({ call, running, onChanged, pageContext, registerLeaveG
       )}
 
       {confirmDialog}
-      {status === undefined ? null : <div className={css.toast} role="status" data-todo-status>{status}</div>}
-      {deleted === undefined ? null : (
-        <div className={css.undo} role="status" data-todo-undo>
-          <span>{t('view.deletedNotice', { title: deleted.title })}</span>
-          <button type="button" onClick={() => { void undoRemove() }} data-todo-undo-action>{t('view.undo')}</button>
-        </div>
-      )}
+      <NoticeLayer items={toast === undefined ? [] : [toast]} label={t('view.notices')} />
     </div>
   )
 }

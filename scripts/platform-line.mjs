@@ -212,6 +212,7 @@ export function docWarnings(root = ROOT, line = readDeclaredLine(root)) {
     const path = join(root, file)
     if (!existsSync(path)) continue
     readFileSync(path, 'utf8').split('\n').forEach((text, index) => {
+      if (text.includes('基于旧线')) return // a historical statement, not a live pin
       for (const match of text.matchAll(pattern)) {
         if (match[0] === line) continue
         if (match[0].includes('--')) continue // a shields.io badge escapes the hyphen

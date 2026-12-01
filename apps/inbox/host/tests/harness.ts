@@ -58,6 +58,7 @@ export function makeSource(kind: SourceKind, overrides: Partial<Source> = {}): S
     name: kind,
     url,
     enabled: true,
+    needRead: true,
     intervalMs: 300_000,
     config: kind === 'github' ? { repo: 'o/r' } : {},
     removed: false,
@@ -92,7 +93,7 @@ export function makeEntry(overrides: Partial<Entry> = {}): Entry {
 /** A seeded document (settings default unless overridden). */
 export function seeded(options: { sources?: Source[]; entries?: Entry[]; settings?: Partial<InboxSettings> } = {}): InboxDocument {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     sources: options.sources ?? [],
     entries: options.entries ?? [],
     settings: { ...DEFAULT_SETTINGS, ...options.settings },
@@ -227,7 +228,7 @@ export async function mountInbox(options: {
   if (options.seed !== undefined) {
     const gated = store.openForMount('inbox')
     gated.attach({ use: async (_name, work) => await work() })
-    await gated.documents.put('document', options.seed, { schemaVersion: 2 })
+    await gated.documents.put('document', options.seed, { schemaVersion: 3 })
   }
   await InboxPlugin.apply(ctx, options.defaultConfig === true ? {} : {
     fetchImpl: options.fetchImpl ?? transport.fetchImpl,

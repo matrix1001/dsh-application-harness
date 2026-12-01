@@ -103,6 +103,29 @@ export function launchPlan({ profile, extra = [], workspace, env = process.env, 
   }
 }
 
+/** Node option that keeps diagnostic reports from reverse-resolving sockets. */
+const REPORT_NETWORK_OPTION = '--report-exclude-network'
+
+/**
+ * The dsh child's environment: append the report-network exclusion while
+ * keeping a caller-supplied `NODE_OPTIONS` and never adding the option twice.
+ * Node's diagnostic report walks active sockets and reverse-resolves them; the
+ * platform's flock addon calls `process.report.getReport()` when a Session
+ * opens, and on WSL a PTR timeout blocks the whole event loop for minutes.
+ * Excluding network details affects only reports, never application behavior.
+ * @param {Record<string, string | undefined>} env - the launcher environment.
+ * @returns {Record<string, string | undefined>} a copy for the child.
+ */
+export function dshChildEnvironment(env = process.env) {
+  const current = env.NODE_OPTIONS?.trim()
+  if (current === undefined || current === '') {
+    return { ...env, NODE_OPTIONS: REPORT_NETWORK_OPTION }
+  }
+  const present = current.split(/\s+/u)
+    .some(token => token === REPORT_NETWORK_OPTION || token.startsWith(`${REPORT_NETWORK_OPTION}=`))
+  return present ? { ...env } : { ...env, NODE_OPTIONS: `${current} ${REPORT_NETWORK_OPTION}` }
+}
+
 /**
  * The preflight: everything that must hold before the launch boots.
  * @param {{ root?: string, profile?: string, env?: Record<string, string | undefined>, profileDir?: string, deploymentDir?: string, workspace?: string, home?: string }} options - the repo root, the profile, and optional explicit directories (the tests point both halves at one fixture).
@@ -359,7 +382,11 @@ function main() {
   world = worldOf(false)
   process.stdout.write(`[launch-apps] ${world.note}\n`)
   process.stdout.write(`[launch-apps] launching: (cd ${plan.workspaceCwd}) ${[plan.runtimeSource.cmd, ...plan.runtimeSource.args].join(' ')}\n`)
-  const child = spawn(plan.runtimeSource.cmd, plan.runtimeSource.args, { cwd: plan.workspaceCwd, stdio: 'inherit' })
+  const child = spawn(plan.runtimeSource.cmd, plan.runtimeSource.args, {
+    cwd: plan.workspaceCwd,
+    stdio: 'inherit',
+    env: dshChildEnvironment(),
+  })
   // Forward termination signals to the child and mirror its exit code, so the
   // wrapper is transparent to scripts and to Ctrl-C.
   for (const signal of ['SIGINT', 'SIGTERM']) {

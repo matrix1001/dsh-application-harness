@@ -28,7 +28,9 @@
  *   use, and `ProgressNotice.data` is a required-but-possibly-undefined field
  *   the JSON boundary refuses as such). Every one of them is produced by the
  *   runtime unchanged and handed straight back, so a drift fails to compile
- *   rather than reaching the wire.
+ *   rather than reaching the wire. `CallOutcome` repeats the runtime's strict
+ *   required-field union (success carries `result`; every non-success carries
+ *   `error`); the bridge test pins the two shapes together.
  * @module @matrix1001/dsh-application-harness-host-bridge/types
  */
 
@@ -442,6 +444,12 @@ export type ObjectResolutionResult =
   | { readonly ok: true; readonly value: ObjectResolution }
   | { readonly ok: false; readonly error: OutcomeError }
 
+/** One call's user-interaction context, in wire form: the confirmation channel. */
+export type InteractionContext =
+  | { readonly kind: 'session'; readonly sessionId: string; readonly turnId?: string }
+  | { readonly kind: 'page'; readonly clientId: string; readonly pageId: string }
+  | { readonly kind: 'none' }
+
 /**
  * One call's outcome on the wire: the runtime's own five-way result, carried
  * through unchanged (the bridge maps nothing — a rejection means the operation
@@ -452,22 +460,22 @@ export type ObjectResolutionResult =
  * aliases are gone.
  */
 export type CallOutcome =
-  | { readonly callId: string; readonly status: 'success'; readonly result?: JsonValue }
+  | { readonly callId: string; readonly status: 'success'; readonly result: JsonValue }
   | {
     readonly callId: string
     readonly status: 'rejected'
-    readonly error?: OutcomeError
+    readonly error: OutcomeError
   }
   | {
     readonly callId: string
     readonly status: 'failed'
-    readonly error?: OutcomeError
+    readonly error: OutcomeError
   }
-  | { readonly callId: string; readonly status: 'cancelled'; readonly error?: OutcomeError }
+  | { readonly callId: string; readonly status: 'cancelled'; readonly error: OutcomeError }
   | {
     readonly callId: string
     readonly status: 'unknown'
-    readonly error?: OutcomeError
+    readonly error: OutcomeError
   }
 
 /**
@@ -527,8 +535,8 @@ export interface PendingConfirmation {
   readonly reason: string
   /** The call's bounded, redacted arguments and effect, when the runtime supplied them. */
   readonly preview?: { readonly effect: 'read' | 'write'; readonly args: string }
-  /** The Session that owns the question, when the caller has one. */
-  readonly sessionId?: string
+  /** The user interaction that can answer it. */
+  readonly interaction: InteractionContext
   /** Host stamp (ISO-8601) of when the question was asked. */
   readonly at: string
 }
@@ -728,7 +736,7 @@ export interface WatchTask {
 export interface PageCommand {
   readonly commandId: string
   readonly sessionId: string
-  readonly action: 'open' | 'navigate' | 'set-filters' | 'select' | 'draft-read' | 'draft-update'
+  readonly action: 'open' | 'navigate' | 'set-filters' | 'select' | 'draft-read' | 'draft-update' | 'screenshot'
   readonly appId: string
   readonly view?: string
   readonly record?: { readonly kind: string; readonly id: string }

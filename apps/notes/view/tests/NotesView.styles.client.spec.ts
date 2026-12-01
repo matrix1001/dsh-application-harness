@@ -1,15 +1,20 @@
 /**
- * The notes page's container-query geometry, read out of the stylesheet
- * because jsdom computes no layout:
+ * The notes page's responsive geometry, read out of the stylesheet because
+ * jsdom computes no layout. The queries resolve against the shell's content
+ * column (the page root is not a container), so the markers are the shared
+ * `@container` rules:
  *
- * - the full layout is the 160px tag rail, the 320px list and the editor;
- * - the medium layout (720–1040px) keeps a 150px rail — the page's only tag
- *   filter — beside a 300px list, and lets the editor shrink with `minmax(0,
- *   1fr)` instead of forcing horizontal overflow;
- * - only the narrow layout (≤720px) drops the rail and switches to one pane.
+ * - the full layout (≥1040px) is the 160px tag rail, the 320px list and the
+ *   editor;
+ * - the medium layout (720–1040px) is at most TWO panes: the list beside the
+ *   editor, with the rail moved into the list-head tag filter (the editor is
+ *   narrower than its own action row otherwise) and the "updated" timestamp
+ *   dropped;
+ * - the narrow layout (≤720px) is the single list/detail page.
  *
- * The regression this guards: two rules at the same 1040px breakpoint sized
- * the rail and then immediately hid it, so the rail never appeared.
+ * The regression this guards: keeping a third column at medium left the editor
+ * narrower than its action row (measured 483px), so the delete control was
+ * clipped at 1100–1300px windows.
  */
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -31,22 +36,33 @@ function containerBlock(maxWidth: number): string {
 }
 
 describe('the notes page container queries', () => {
-  it('keeps the 150px tag rail at medium widths', () => {
-    const medium = containerBlock(1040)
-    expect(medium).toContain('grid-template-columns: 150px 300px minmax(0, 1fr)')
-    // The editor column may shrink; a fixed third column would overflow.
-    expect(medium).toContain('minmax(0, 1fr)')
-    // The dead rule hid the rail at the same breakpoint that sized it.
-    expect(medium).not.toMatch(/\.rail\s*\{[^}]*display:\s*none/u)
+  it('does not build its own query container', () => {
+    // Containment on the page root would re-anchor its fixed overlays (confirm,
+    // menu) to the page instead of the viewport; the shell owns the container.
+    expect(source).not.toMatch(/container-type\s*:/u)
   })
 
-  it('drops the rail and the pane split only in the narrow layout', () => {
+  it('keeps two panes at medium and moves the rail into the list-head filter', () => {
+    const medium = containerBlock(1040)
+    expect(medium).toContain('grid-template-columns: 300px minmax(0, 1fr)')
+    // The editor column may shrink; a fixed second column would overflow.
+    expect(medium).toContain('minmax(0, 1fr)')
+    expect(medium).toMatch(/\.rail\s*\{[^}]*display:\s*none/u)
+    expect(medium).toMatch(/\.updated\s*\{[^}]*display:\s*none/u)
+  })
+
+  it('drops the remaining pane split in the narrow layout', () => {
     const narrow = containerBlock(720)
-    expect(narrow).toMatch(/\.rail\s*\{[^}]*display:\s*none/u)
     // ≤720px is the single list/detail page; the first-note budget rules from
     // the narrow block are still in force.
     expect(narrow).toContain('.workspace { display: block; position: relative; }')
     expect(narrow).toContain('.listSub { display: none; }')
     expect(narrow).toContain('.hideNarrow { display: none; }')
+  })
+
+  it('hides the list-head tag filter only where the rail returns', () => {
+    expect(source).toContain('@container (min-width: 1040px)')
+    const wide = source.slice(source.indexOf('@container (min-width: 1040px)'))
+    expect(wide).toMatch(/\.tagFilter\s*\{\s*display:\s*none/u)
   })
 })

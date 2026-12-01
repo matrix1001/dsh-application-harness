@@ -114,7 +114,14 @@ for (const [index, step] of selected.entries()) {
   const commands = step.commands ?? [{ command: step.command, args: step.args }]
   let ok = true
   for (const command of commands) {
-    const result = spawnSync(command.command, command.args, { cwd: ROOT, stdio: 'inherit' })
+    // `build` itself runs typecheck; when this gate already selected the
+    // dedicated typecheck step (and stops on its failure), pass the skip flag
+    // so the same project graph is not checked twice. `--only build` keeps
+    // the standalone build's own typecheck.
+    const args = step.name === 'build' && selected.some(entry => entry.name === 'typecheck')
+      ? [...(command.args ?? []), '--', '--skip-typecheck']
+      : command.args
+    const result = spawnSync(command.command, args, { cwd: ROOT, stdio: 'inherit' })
     if (result.status !== 0) { ok = false; break }
   }
   results.push({ name: step.name, ok, durationMs: Date.now() - startedAt })

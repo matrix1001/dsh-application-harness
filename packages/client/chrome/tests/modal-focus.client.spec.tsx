@@ -39,6 +39,20 @@ function dialog(): HTMLElement {
   return document.querySelector('[role="dialog"]') as HTMLElement
 }
 
+/** Two dialogs in one tree: the newer one owns Escape, then the older resumes. */
+function Nested({ outer, inner, onOuter, onInner }: { outer: boolean; inner: boolean; onOuter: () => void; onInner: () => void }) {
+  const outerRef = useRef<HTMLDivElement>(null)
+  const innerRef = useRef<HTMLDivElement>(null)
+  useModalFocus(outer, outerRef, onOuter)
+  useModalFocus(inner, innerRef, onInner)
+  return (
+    <>
+      {outer ? <div role="dialog" tabIndex={-1} ref={outerRef} data-dialog="outer"><button>outer</button></div> : null}
+      {inner ? <div role="dialog" tabIndex={-1} ref={innerRef} data-dialog="inner"><button>inner</button></div> : null}
+    </>
+  )
+}
+
 describe('useModalFocus', () => {
   it('moves focus into the dialog on open and restores it on close', () => {
     const trigger = document.createElement('button')
@@ -49,6 +63,18 @@ describe('useModalFocus', () => {
     rerender(<Harness open={false}><button>a</button></Harness>)
     expect(document.activeElement).toBe(trigger)
     trigger.remove()
+  })
+
+  it('lets only the topmost modal handle Escape and the Tab ring', () => {
+    const outer = vi.fn()
+    const inner = vi.fn()
+    const { rerender } = render(<Nested outer inner onOuter={outer} onInner={inner} />)
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(inner).toHaveBeenCalledTimes(1)
+    expect(outer).not.toHaveBeenCalled()
+    rerender(<Nested outer inner={false} onOuter={outer} onInner={inner} />)
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(outer).toHaveBeenCalledTimes(1)
   })
 
   it('puts initial focus on the named control instead of the container', () => {

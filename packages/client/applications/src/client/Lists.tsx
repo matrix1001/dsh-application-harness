@@ -17,7 +17,7 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button, Switch } from '@matrix1001/dsh-application-harness-client-chrome'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {
   Caller, CapabilityGrant, ConfirmationDecision, HistoryRecord, PendingConfirmation, ProcessDeclaration,
 } from '@matrix1001/dsh-application-harness-host-bridge/client'

@@ -10,9 +10,11 @@
  * @module @matrix1001/dsh-application-harness-store
  */
 
-import { SqliteDataStore, type DataStoreExport } from './sqlite-store.ts'
+import { SqliteDataStore, type DataStats, type DataStoreExport } from './sqlite-store.ts'
 import { GatedStore } from './gated.ts'
 export { GatedCollection, GatedStore, type StorageGate } from './gated.ts'
+export type { DataStats, DataStoreExport } from './sqlite-store.ts'
+export { cappedRecord, diffRecord, diffRecordRows, readRecordRows, type RecordRow } from './records.ts'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 
@@ -75,14 +77,29 @@ export class AppStore extends Service {
     return this.core.exportAll()
   }
 
+  /** Count one application namespace without materializing its rows. */
+  dataStats(namespace: string): DataStats {
+    return this.core.dataStats(namespace)
+  }
+
   /** Replace or merge an exported snapshot. */
   importAll(data: unknown, options: { mode?: 'replace' | 'merge' } = {}): { apps: number; documents: number; collections: number } {
     return this.core.importAll(data, options)
   }
 
+  /** Read one namespace from a whole-database backup without copying it. */
+  readNamespaceFromFile(path: string, namespace: string): DataStoreExport['apps'][string] | undefined {
+    return this.core.readNamespaceFromFile(path, namespace)
+  }
+
   /** Copy a consistent SQLite snapshot to a new path. */
   backupTo(path: string): string {
     return this.core.backupTo(path)
+  }
+
+  /** Rebuild the SQLite file to reclaim free pages (maintenance action). */
+  compact(): void {
+    this.core.compact()
   }
 
 

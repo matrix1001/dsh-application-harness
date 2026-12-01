@@ -1,6 +1,6 @@
 {
   "name": "@matrix1001/dsh-application-harness-home",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "The application harness home page application",
   "type": "module",
   "main": "lib/index.js",
@@ -18,17 +18,22 @@
   ],
   "license": "MIT",
   "engines": {
-    "dsh": "0.2.3-alpha.2"
+    "dsh": "0.2.3-alpha.3"
+  },
+  "dependencies": {
+    "@matrix1001/dsh-application-harness-host-bridge": "workspace:*"
   },
   "peerDependencies": {
+    "@matrix1001/dsh-application-harness-host-bridge": "workspace:*",
     "@matrix1001/dsh-application-harness-runtime": "workspace:*",
     "@matrix1001/dsh-application-harness-store": "workspace:*",
-    "@deepseek-ai/cordis": "4.2.0-alpha.1"
+    "@deepseek-ai/cordis": "4.2.0-alpha.2"
   },
   "devDependencies": {
+    "@matrix1001/dsh-application-harness-host-bridge": "workspace:*",
     "@matrix1001/dsh-application-harness-runtime": "workspace:*",
     "@matrix1001/dsh-application-harness-store": "workspace:*",
-    "@deepseek-ai/cordis": "4.2.0-alpha.1"
+    "@deepseek-ai/cordis": "4.2.0-alpha.2"
   },
   "dsh": {
     "appRow": {

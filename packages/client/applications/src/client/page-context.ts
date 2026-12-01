@@ -23,6 +23,45 @@
 
 import type { PageContext, PageContextInput, PageContextService } from './contract.ts'
 
+/** One record reference compares as its four wire fields. */
+function sameRecord(left: PageContextInput['record'], right: PageContextInput['record']): boolean {
+  if (left === undefined || right === undefined) return left === right
+  return left.appId === right.appId && left.kind === right.kind && left.id === right.id && left.label === right.label
+}
+
+/** Two reports are the same context when every field the page can change agrees. */
+function sameContext(left: PageContext, right: PageContext): boolean {
+  if (left.appId !== right.appId
+    || left.label !== right.label
+    || left.selectionNote !== right.selectionNote
+    || left.view !== right.view
+    || left.draftId !== right.draftId
+    || left.dirty !== right.dirty) return false
+  if (!sameRecord(left.record, right.record)) return false
+  const leftSelection = left.selection
+  const rightSelection = right.selection
+  if (leftSelection === undefined || rightSelection === undefined) {
+    if (leftSelection !== rightSelection) return false
+  } else {
+    if (leftSelection.length !== rightSelection.length) return false
+    for (let index = 0; index < leftSelection.length; index += 1) {
+      if (!sameRecord(leftSelection[index], rightSelection[index])) return false
+    }
+  }
+  const leftRange = left.visibleRange
+  const rightRange = right.visibleRange
+  if (leftRange === undefined || rightRange === undefined) {
+    if (leftRange !== rightRange) return false
+  } else if (leftRange.from !== rightRange.from || leftRange.to !== rightRange.to) return false
+  const leftFilters = left.filters
+  const rightFilters = right.filters
+  if (leftFilters === undefined || rightFilters === undefined) return leftFilters === rightFilters
+  const leftKeys = Object.keys(leftFilters)
+  const rightKeys = Object.keys(rightFilters)
+  if (leftKeys.length !== rightKeys.length) return false
+  return leftKeys.every(key => Object.hasOwn(rightFilters, key) && leftFilters[key] === rightFilters[key])
+}
+
 /**
  * Create one store.
  * @returns the service face; the plugin owns the instance for its own fiber's lifetime.
@@ -41,8 +80,16 @@ export function createPageContext(): PageContextService {
     report(appId, input: PageContextInput) {
       reportSeq += 1
       const generation = reportSeq
-      current = { appId, ...input }
-      changed()
+      const next = { appId, ...input }
+      // A page that reports the same context again (a keystroke that changes
+      // the body, a re-render) keeps the same store value: notifying would
+      // re-render every consumer of the context for no change. The newest
+      // report still owns the cleanup, so React's dispose-after-update order
+      // cannot clear a context an older report already replaced.
+      if (current === undefined || !sameContext(current, next)) {
+        current = next
+        changed()
+      }
       return () => {
         if (generation === reportSeq) {
           current = undefined

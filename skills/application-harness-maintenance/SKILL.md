@@ -1,6 +1,6 @@
 ---
 name: application-harness-maintenance
-description: Use when auditing, cleaning, or upgrading the dsh-application-harness repository itself — legacy/dead-code removal, A/B simplification decisions, DSH platform adaptation, the client UI boundary, data cleanup, architecture invariants, and release validation. Not for ordinary application authoring.
+description: Use when auditing, cleaning, or simplifying the dsh-application-harness repository itself — legacy/dead-code removal, A/B simplification decisions, the client UI boundary, data cleanup, architecture invariants, and release validation. For a DSH platform-line upgrade use application-harness-platform-upgrade. Not for ordinary application authoring.
 ---
 
 # Application Harness maintenance
@@ -41,6 +41,7 @@ Loading this skill authorizes no file change, profile change, data deletion, or 
 
 | Need | Read |
 |---|---|
+| DSH platform-line upgrade | [platform-upgrade skill](../application-harness-platform-upgrade/SKILL.md) |
 | Architecture invariants and decisions | [architecture.md](references/architecture.md) |
 | Audit, A/B, dead-code and data cleanup | [cleanup-audit.md](references/cleanup-audit.md) |
 | Reusing DSH services and the official client rule | [platform-integration.md](references/platform-integration.md) |

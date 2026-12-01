@@ -46,8 +46,8 @@ export const PROTECTED = Object.freeze(['node_modules', '.dsh-applications'])
 export const DATA = '.dsh-applications'
 /** Where the live world lives instead (a message, not a default this command ever acts on). */
 export const LIVE_WORLD_HINT = `$${WORKSPACE_ENV} / ~/${WORKSPACES_DIRNAME}/<profile>`
-/** Repository-root artifact directories. */
-export const ROOT_ARTIFACTS = Object.freeze(['coverage', 'tmp', 'lib'])
+/** Repository-root artifact directories (`dist/` holds tarballs `build-plugin-tarball.mjs` emits). */
+export const ROOT_ARTIFACTS = Object.freeze(['coverage', 'tmp', 'lib', 'dist'])
 /** Artifact directories inside a package (`packages/<area>/<pkg>/…`). */
 export const PACKAGE_ARTIFACT_DIRS = Object.freeze(['lib'])
 /** Files removed wherever they appear outside a protected tree. */

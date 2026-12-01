@@ -19,7 +19,6 @@ const t = ((key: string, params?: Record<string, string>) => params === undefine
 const tabs: readonly DockTabView[] = [
   { id: 'app-1', kind: 'app-conversation', title: 'Application conversation' },
   { id: 'dev-1', kind: 'development', title: 'Development', appName: 'Notes' },
-  { id: 'n-1', kind: 'normal', title: 'Normal session' },
 ]
 
 function header(over: Partial<Parameters<typeof ApplicationsDockHeader>[0]> = {}) {
@@ -30,7 +29,6 @@ function header(over: Partial<Parameters<typeof ApplicationsDockHeader>[0]> = {}
     openableTabs: [] as readonly DockTabView[],
     onOpenTab: vi.fn(),
     otherOpen: false,
-    normalChoices: [] as readonly { sessionId: string; title?: string }[],
     onSelect: vi.fn(),
     onClose: vi.fn(),
     onCloseOthers: vi.fn(),
@@ -39,7 +37,6 @@ function header(over: Partial<Parameters<typeof ApplicationsDockHeader>[0]> = {}
     onCollapse: vi.fn(),
     onNewConversation: vi.fn(),
     onNewDevelopment: vi.fn(),
-    onOpenNormal: vi.fn(),
     onOpenInSession: vi.fn(),
     onToggleContext: vi.fn(),
     narrow: false,
@@ -52,6 +49,13 @@ function header(over: Partial<Parameters<typeof ApplicationsDockHeader>[0]> = {}
 }
 
 describe('the dock strip', () => {
+  it('carries the shell status control only in the narrow strip', () => {
+    const narrow = header({ narrow: true })
+    expect(narrow.view.container.querySelector('[data-app-dock-status]')).toBeTruthy()
+    const wide = header()
+    expect(wide.view.container.querySelector('[data-app-dock-status]')).toBeNull()
+  })
+
   it('moves through the Session tabs with roving focus and Delete closes one', () => {
     const { view, props } = header()
     const active = view.container.querySelector('[data-app-dock-tab="app-1"]') as HTMLElement
@@ -60,11 +64,11 @@ describe('the dock strip', () => {
     fireEvent.keyDown(active, { key: 'ArrowRight' })
     expect(props.onSelect).toHaveBeenCalledWith('dev-1')
     fireEvent.keyDown(active, { key: 'ArrowLeft' })
-    expect(props.onSelect).toHaveBeenCalledWith('n-1')
+    expect(props.onSelect).toHaveBeenCalledWith('dev-1')
     fireEvent.keyDown(active, { key: 'Home' })
     expect(props.onSelect).toHaveBeenCalledWith('app-1')
     fireEvent.keyDown(active, { key: 'End' })
-    expect(props.onSelect).toHaveBeenCalledWith('n-1')
+    expect(props.onSelect).toHaveBeenCalledWith('dev-1')
     fireEvent.keyDown(active, { key: 'Delete' })
     expect(props.onClose).toHaveBeenCalledWith('app-1')
   })
@@ -76,8 +80,8 @@ describe('the dock strip', () => {
     expect(view.container.querySelector('[data-app-dock-tab="dev-1"]')?.getAttribute('data-kind')).toBe('development')
     fireEvent.click(view.getByRole('tab', { name: /Development/ }))
     expect(props.onSelect).toHaveBeenCalledWith('dev-1')
-    fireEvent.click(view.container.querySelector('[data-app-dock-close="n-1"]') as HTMLElement)
-    expect(props.onClose).toHaveBeenCalledWith('n-1')
+    fireEvent.click(view.container.querySelector('[data-app-dock-close="dev-1"]') as HTMLElement)
+    expect(props.onClose).toHaveBeenCalledWith('dev-1')
   })
 
   it('folds the other-application development tabs and selects them when unfolded', () => {
@@ -93,10 +97,9 @@ describe('the dock strip', () => {
     expect(opened.props.onSelect).toHaveBeenCalledWith('dev-2')
   })
 
-  it('opening the add menu offers new, reopened and normal Sessions', () => {
+  it('opening the add menu offers new and reopened Sessions', () => {
     const { view, props } = header({
       openableTabs: [{ id: 'app-2', kind: 'app-conversation', title: 'Old conversation' }],
-      normalChoices: [{ sessionId: 'normal-1', title: 'Normal one' }],
     })
     fireEvent.click(view.container.querySelector('[data-app-dock-new]') as HTMLElement)
     const menu = document.body.querySelector('[role="menu"]')

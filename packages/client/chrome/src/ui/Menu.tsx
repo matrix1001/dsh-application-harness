@@ -77,6 +77,15 @@ export function Menu({ open, anchor, items, onSelect, onClose, align = 'start', 
     const first = menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')
     first?.focus()
   }, [open, autoFocus, position])
+  useEffect(() => {
+    if (!open) return
+    const previous = document.activeElement
+    return () => {
+      // Returning the caret to the opener is the menu's contract; a detached
+      // opener (the row unmounted while the menu was open) is not focusable.
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus()
+    }
+  }, [open])
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
     const rows = [...(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? [])]
     if (rows.length === 0) return

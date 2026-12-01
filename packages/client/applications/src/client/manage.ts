@@ -17,7 +17,7 @@
  * @module @matrix1001/dsh-application-harness-client-applications/client/manage
  */
 
-import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
+import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ManageRequest, ManageTab } from './contract.ts'
 import type { SurfaceMemory } from './surface-scroll.ts'
 

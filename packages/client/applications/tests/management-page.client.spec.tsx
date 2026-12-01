@@ -82,6 +82,11 @@ function props(over: Partial<ManagementPageProps> = {}): ManagementPageProps {
     onOpenApp: vi.fn(),
     onNavigate: vi.fn(),
     networkProxy: () => undefined,
+    areaSettings: {
+      load: async () => ({ conversationWorkspace: '/tmp/app-conversation', screenshot: 'allow' as const }),
+      setConversationWorkspace: async (path: string | null) => ({ conversationWorkspace: path ?? '/tmp/app-conversation', screenshot: 'allow' as const }),
+      setScreenshotAllowed: async (allowed: boolean) => ({ conversationWorkspace: '/tmp/app-conversation', screenshot: allowed ? 'allow' as const : 'forbid' as const }),
+    },
     settingsProps: vi.fn(),
     viewProps: vi.fn(),
     scroll: { get: () => undefined, set: () => {}, retain: () => {} },
@@ -127,6 +132,103 @@ describe('the management page health check', () => {
     expect(checkHealth).toHaveBeenCalledWith('health-app')
     expect((document.body.querySelector('[data-health-check]') as HTMLButtonElement).disabled).toBe(false)
   })
+
+  it('compacts the unified database and reloads the data facts', async () => {
+    const compactData = vi.fn(async () => ({ byteSize: 4096 }))
+    const loadDataInfo = vi.fn(async () => ({
+      appId: 'health-app',
+      path: '/tmp/app-data.sqlite',
+      byteSize: 8192,
+      schemaVersion: 1,
+      documentCount: 0,
+      collections: {},
+      backups: [],
+      backupCount: 0,
+    }))
+    render(createElement(ManagementPage, props({
+      request: { appId: 'health-app', tab: 'data' },
+      loadDataInfo,
+      compactData,
+    })))
+    await waitFor(() => expect(document.body.querySelector('[data-manage-data-compact]')).not.toBeNull())
+    fireEvent.click(document.body.querySelector('[data-manage-data-compact]') as HTMLElement)
+    await waitFor(() => expect(compactData).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(loadDataInfo).toHaveBeenCalledTimes(2))
+  })
+
+  it('reports a failed database compaction', async () => {
+    const compactData = vi.fn(async () => { throw new Error('disk busy') })
+    render(createElement(ManagementPage, props({
+      request: { appId: 'health-app', tab: 'data' },
+      loadDataInfo: vi.fn(async () => ({
+        appId: 'health-app', path: '/tmp/app-data.sqlite', byteSize: 8192, schemaVersion: 1,
+        documentCount: 0, collections: {}, backups: [], backupCount: 0,
+      })),
+      compactData,
+    })))
+    await waitFor(() => expect(document.body.querySelector('[data-manage-data-compact]')).not.toBeNull())
+    fireEvent.click(document.body.querySelector('[data-manage-data-compact]') as HTMLElement)
+    await waitFor(() => expect(document.body.querySelector('[data-manage-data-compact-error]')?.textContent).toContain('disk busy'))
+  })
+
+  it('keeps unsaved model and data form state while switching sections', async () => {
+    const loadModelCatalog = vi.fn(async () => ({ providers: [] }))
+    const loadModelUsage = vi.fn(async () => ({
+      calls: 0, succeeded: 0, failed: 0, cancelled: 0, totalDurationMs: 0, usageMissing: 0,
+    }))
+    const loadModelLimits = vi.fn(async () => ({ background: false }))
+    const loadDataInfo = vi.fn(async () => ({
+      appId: 'health-app',
+      path: '/tmp/app-data.sqlite',
+      byteSize: 8192,
+      schemaVersion: 1,
+      documentCount: 0,
+      collections: {},
+      backups: [{ path: '/tmp/backup.sqlite', byteSize: 1, modifiedAt: 1 }],
+      backupCount: 1,
+    }))
+    const restorePreview = vi.fn(async () => ({
+      appId: 'health-app',
+      backupPath: '/tmp/backup.sqlite',
+      backupModifiedAt: 1,
+      backupByteSize: 1,
+      documents: { backupOnly: 1, currentOnly: 1, modified: 1, unchanged: 0 },
+      collections: { backupOnly: 0, currentOnly: 0, modified: 0, unchanged: 0 },
+      conflicts: [],
+      conflictCount: 0,
+      truncated: false,
+      metaChanged: [],
+      previewFingerprint: 'fingerprint',
+      planId: 'plan_restore',
+      expiresAt: Date.now() + 60_000,
+    }))
+    const base = props({
+      request: { appId: 'health-app', tab: 'permissions' },
+      loadModelCatalog,
+      loadModelUsage,
+      loadModelLimits,
+      loadDataInfo,
+      restorePreview,
+    })
+    const view = render(createElement(ManagementPage, base))
+    await waitFor(() => expect(document.body.querySelector('[data-model-provider]')).not.toBeNull())
+    const provider = document.body.querySelector('[data-model-provider]') as HTMLInputElement
+    fireEvent.change(provider, { target: { value: 'unsaved-provider' } })
+    fireEvent.click(document.body.querySelector('[data-manage-tab="data"]') as HTMLElement)
+    view.rerender(createElement(ManagementPage, { ...base, request: { appId: 'health-app', tab: 'data' } }))
+    await waitFor(() => expect(document.body.querySelector('[data-manage-area="data"]')?.hasAttribute('hidden')).toBe(false))
+    fireEvent.click(document.body.querySelector('[data-manage-data-restore="/tmp/backup.sqlite"]') as HTMLElement)
+    await waitFor(() => expect(document.body.querySelector('[data-manage-data-restore-preview]')).not.toBeNull())
+    fireEvent.click(document.body.querySelector('[data-manage-tab="permissions"]') as HTMLElement)
+    view.rerender(createElement(ManagementPage, { ...base, request: { appId: 'health-app', tab: 'permissions' } }))
+    await waitFor(() => expect(document.body.querySelector('[data-manage-area="permissions"]')?.hasAttribute('hidden')).toBe(false))
+    expect((document.body.querySelector('[data-model-provider]') as HTMLInputElement).value).toBe('unsaved-provider')
+    fireEvent.click(document.body.querySelector('[data-manage-tab="data"]') as HTMLElement)
+    view.rerender(createElement(ManagementPage, { ...base, request: { appId: 'health-app', tab: 'data' } }))
+    await waitFor(() => expect(document.body.querySelector('[data-manage-area="data"]')?.hasAttribute('hidden')).toBe(false))
+    expect(document.body.querySelector('[data-manage-data-restore-preview]')).not.toBeNull()
+    view.unmount()
+  })
 })
 
 
@@ -163,10 +265,27 @@ describe('the management page navigation', () => {
     expect([...document.querySelectorAll('[data-manage-row]')].map(row => row.getAttribute('data-manage-row'))).toEqual(['beta', 'alpha'])
   })
 
+  it('sorts by attention status', () => {
+    const apps = [
+      appRow('ok-app'),
+      { ...appRow('warn-app'), health: 'degraded' as const },
+      { ...appRow('idle-app'), runtime: 'stopped' as const },
+    ]
+    render(createElement(ManagementPage, props({
+      state: { ...props().state, apps },
+      currentApp: apps[0],
+      request: { tab: 'status' },
+    })))
+    const sort = document.querySelector('[data-manage-sort]') as HTMLSelectElement
+    fireEvent.change(sort, { target: { value: 'status' } })
+    expect([...document.querySelectorAll('[data-manage-row]')].map(row => row.getAttribute('data-manage-row'))).toEqual(['warn-app', 'idle-app', 'ok-app'])
+  })
+
   it('opens the cross-application queues from their fixed entries', () => {
     const confirmation: PendingConfirmation = {
       id: 'confirmation-1', caller: { kind: 'ai', sessionId: 'session-1' },
-      capability: 'health-app#delete', reason: 'a delete', at: '2026-01-01T00:00:02.000Z',
+      capability: 'health-app#delete', reason: 'a delete', interaction: { kind: 'page', clientId: 'peer-1', pageId: 'page-1' },
+      at: '2026-01-01T00:00:02.000Z',
     }
     const task: TaskSnapshot = {
       taskId: 'task-1', traceId: 'task-1', appId: 'health-app', kind: 'scan', title: 'Scan', origin: { kind: 'background' },
@@ -327,16 +446,16 @@ describe('the application network proxy page', () => {
       request: { tab: 'status' },
       onNavigate,
     })))
-    const entry = document.querySelector('[data-manage-setting="network"]') as HTMLElement
+    const entry = document.querySelector('[data-manage-setting="area"]') as HTMLElement
     expect(entry).not.toBeNull()
-    expect(entry.textContent).toContain('manage.network')
+    expect(entry.textContent).toContain('manage.area')
     fireEvent.click(entry)
-    expect(onNavigate).toHaveBeenCalledWith({ setting: 'network' })
+    expect(onNavigate).toHaveBeenCalledWith({ setting: 'area' })
     cleanup()
     render(createElement(ManagementPage, props({
       state: { ...props().state, apps: [appRow('alpha')] },
       currentApp: appRow('alpha'),
-      request: { setting: 'network' },
+      request: { setting: 'area' },
       networkProxy: () => undefined,
     })))
     expect(document.querySelector('[data-app-network-unavailable]')?.textContent).toBe('network.unavailable')
@@ -347,10 +466,10 @@ describe('the application network proxy page', () => {
     render(createElement(ManagementPage, props({
       state: { ...props().state, apps: [appRow('alpha')] },
       currentApp: appRow('alpha'),
-      request: { setting: 'network' },
+      request: { setting: 'area' },
       networkProxy: () => scope.form,
     })))
-    expect(document.querySelector('[data-manage-setting-title]')?.textContent).toBe('manage.network')
+    expect(document.querySelector('[data-manage-setting-title]')?.textContent).toBe('manage.area')
     // The saved value is in effect on open, and the badge reads the STORED state.
     expect(document.querySelector('[data-app-network-state]')?.getAttribute('data-app-network-state')).toBe('proxied')
     expect(document.body.textContent).toContain('network.overridden')
@@ -407,7 +526,7 @@ describe('the application network proxy page while unset', () => {
     render(createElement(ManagementPage, props({
       state: { ...props().state, apps: [appRow('alpha')] },
       currentApp: appRow('alpha'),
-      request: { setting: 'network' },
+      request: { setting: 'area' },
       networkProxy: () => emptyProxyForm(),
     })))
     const input = document.getElementById('app-network-proxy') as HTMLInputElement

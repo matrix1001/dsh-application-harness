@@ -10,10 +10,11 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readDeclaredLine } from '../platform-line.mjs'
 import { installed, storeEntryVersion } from '../verify-platform-package-set.mjs'
 
-/** The current declared line, as the real gate reads it. */
-const LINE = '0.2.3-alpha.2'
+/** The current declared line, read from the same source the real gate reads. */
+const LINE = readDeclaredLine()
 
 test('reads the version out of a pnpm store directory name', () => {
   assert.equal(storeEntryVersion(`@deepseek-ai+dsh-tool@${LINE}_abc123`), LINE)

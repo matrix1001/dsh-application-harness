@@ -38,8 +38,8 @@ export interface ApplicationPreferences {
   readonly appConversation?: { readonly workspaceId: string; readonly sessionId: string } | undefined
   /** The application-area conversations, in creation order; the active target is above. */
   readonly appConversations?: readonly { readonly workspaceId: string; readonly sessionId: string }[] | undefined
-  /** Development Sessions by application; UI mapping only. */
-  readonly developmentSessions?: readonly { readonly appId: string; readonly sessionId: string }[] | undefined
+  /** Development Sessions by application; UI mapping only. The source root is derived, never stored. */
+  readonly developmentSessions?: readonly { readonly appId: string; readonly sessionId: string; readonly usedAt?: number }[] | undefined
   /** Whether the application-area dock is expanded; absent = collapsed. */
   readonly dockExpanded?: boolean | undefined
   /** The dock's remembered width in px. */
@@ -48,8 +48,6 @@ export interface ApplicationPreferences {
   readonly dockActive?: string | undefined
   /** Whether the other applications' development tabs are unfolded. */
   readonly dockOtherDevOpen?: boolean | undefined
-  /** Normal Sessions opened as dock tabs (the session ids). */
-  readonly dockNormalTabs?: readonly string[] | undefined
   /** Session tabs explicitly closed in the dock (the Session remains in its list). */
   readonly dockHidden?: readonly string[] | undefined
 }

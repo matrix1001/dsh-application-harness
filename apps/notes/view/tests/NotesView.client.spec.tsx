@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ApplicationViewProps } from '@matrix1001/dsh-application-harness-client-applications/client'
 import { NotesPage, NotesView, type NotesTranslate } from '../src/client/NotesView.tsx'
@@ -60,7 +60,6 @@ function makeProps(call: Call, overrides: Partial<ApplicationViewProps> = {}): A
   return {
     call,
     cancel: vi.fn(),
-    claimProgress: vi.fn(() => () => undefined),
     onChanged: vi.fn(() => () => undefined),
     running: false,
     pageContext: { report: vi.fn(() => () => undefined) },
@@ -133,6 +132,24 @@ function makeBackend(initial: NoteFixture[]) {
         notes.push(created)
         return ok({ ...created })
       }
+      case 'duplicate': {
+        const source = notes.find(note => note.id === args.id)
+        if (source === undefined || source.deletedAt !== undefined) return failed('not-found', 'missing')
+        const { deletedAt: _deletedAt, ...liveSource } = source
+        const copy: NoteFixture = {
+          ...liveSource,
+          id: `n_${String(notes.length + 1)}`,
+          title: `${source.title} 副本`,
+          tags: [...source.tags],
+          attachments: [],
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          version: 1,
+        }
+        notes.push(copy)
+        const { body: _body, ...summary } = copy
+        return ok(summary)
+      }
       case 'delete': {
         const index = notes.findIndex(note => note.id === args.id)
         const current = notes[index]
@@ -148,6 +165,13 @@ function makeBackend(initial: NoteFixture[]) {
         delete restored.deletedAt
         notes[index] = restored
         return ok({ ...restored })
+      }
+      case 'purgeTrash': {
+        const removed = notes.filter(note => note.deletedAt !== undefined).length
+        for (let index = notes.length - 1; index >= 0; index -= 1) {
+          if (notes[index]?.deletedAt !== undefined) notes.splice(index, 1)
+        }
+        return ok({ removed })
       }
       case 'uploadAttachment': {
         const note = notes.find(candidate => candidate.id === args.noteId)
@@ -229,6 +253,21 @@ describe('NotesPage', () => {
 })
 
 describe('NotesView', () => {
+  it('windows a long note list while keeping the visible rows mounted', async () => {
+    const notes: NoteFixture[] = Array.from({ length: 60 }, (_, index) => ({
+      ...baseNote,
+      id: `n${String(index)}`,
+      title: `# Note ${String(index)}`,
+      body: `# Note ${String(index)}`,
+      updatedAt: index,
+    }))
+    const backend = makeBackend(notes)
+    const { container } = render(<NotesView {...makeProps(backend.call)} t={t} />)
+    await waitFor(() => { expect(container.querySelector('[data-notes-virtual]')).toBeTruthy() })
+    expect(container.querySelectorAll('[data-notes-note]').length).toBeGreaterThan(0)
+    expect(container.querySelectorAll('[data-notes-note]').length).toBeLessThan(60)
+  })
+
   it('renders the three panes with counts, tags, rows and scope switches', async () => {
     const now = Date.now()
     const today = new Date(now)
@@ -291,6 +330,16 @@ describe('NotesView', () => {
     await waitFor(() => { expect(container.querySelectorAll('[data-notes-note]')).toHaveLength(1) })
     expect(container.querySelector('[data-notes-list-title]')?.textContent).toBe('#c')
     fireEvent.click(button(container, '[data-notes-tag="c"]'))
+    await waitFor(() => { expect(container.querySelectorAll('[data-notes-note]')).toHaveLength(3) })
+
+    // The medium/compact tag filter (the rail is hidden there) applies the same
+    // facet without toggling: the empty value clears it.
+    const tagSelect = container.querySelector('[data-notes-tag-select]') as HTMLSelectElement
+    expect(tagSelect).toBeTruthy()
+    fireEvent.change(tagSelect, { target: { value: 'c' } })
+    await waitFor(() => { expect(container.querySelectorAll('[data-notes-note]')).toHaveLength(1) })
+    expect(container.querySelector('[data-notes-list-title]')?.textContent).toBe('#c')
+    fireEvent.change(tagSelect, { target: { value: '' } })
     await waitFor(() => { expect(container.querySelectorAll('[data-notes-note]')).toHaveLength(3) })
   })
 
@@ -618,6 +667,77 @@ describe('NotesView', () => {
     await waitFor(() => { expect(second.container.querySelector('[data-notes-restore]')).toBeNull() })
   })
 
+  it('discards an earlier get that resolves after a newly created draft opens', async () => {
+    const backend = makeBackend([{ ...baseNote }])
+    let release: ((value: Outcome) => void) | undefined
+    const call = vi.fn(async (op: string, input: unknown): Promise<Outcome> => {
+      if (op === 'get' && (input as { id?: string }).id === 'n1') {
+        return await new Promise((resolve) => { release = resolve })
+      }
+      return await backend.call(op, input as never)
+    }) as unknown as Call
+    const { container } = render(<NotesView {...makeProps(call)} t={t} />)
+    await waitFor(() => { expect(container.querySelectorAll('[data-notes-note]')).toHaveLength(1) })
+    await waitFor(() => { expect(call).toHaveBeenCalledWith('get', { id: 'n1' }) })
+    fireEvent.click(button(container, '[data-notes-new]'))
+    await waitFor(() => { expect(call).toHaveBeenCalledWith('create', { body: '# 新笔记\n\n', tags: [] }) })
+    await waitFor(() => { expect(container.querySelector('[data-notes-source]')).toBeTruthy() })
+    // The first selection's read settles after the new draft opened; it must
+    // not switch the editor back to the note the human already left.
+    release?.(ok({ ...baseNote }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect((container.querySelector('[data-notes-source]') as HTMLTextAreaElement).value).toBe('# 新笔记\n\n')
+  }, 15000)
+
+  it('purges the trash after a confirmation', async () => {
+    const backend = makeBackend([{ ...baseNote, deletedAt: Date.now() }])
+    const { container } = render(<NotesView {...makeProps(backend.call)} t={t} />)
+    fireEvent.click(button(container, '[data-notes-scope="trash"]'))
+    await waitFor(() => { expect(container.querySelectorAll('[data-notes-note]')).toHaveLength(1) })
+    fireEvent.click(button(container, '[data-notes-purge]'))
+    await waitFor(() => { expect(document.querySelector('[data-confirm-accept]')).toBeTruthy() })
+    fireEvent.click(document.querySelector('[data-confirm-accept]') as HTMLButtonElement)
+    await waitFor(() => { expect(backend.call).toHaveBeenCalledWith('purgeTrash', {}) })
+    await waitFor(() => { expect(container.querySelectorAll('[data-notes-note]')).toHaveLength(0) })
+    await waitFor(() => { expect(document.querySelector('[data-notes-notice]')?.textContent).toContain('已永久删除') })
+  })
+
+  it('cancels a purge and reports a failed purge', async () => {
+    const backend = makeBackend([{ ...baseNote, deletedAt: Date.now() }])
+    const call = vi.fn(async (op: string, input: unknown) => op === 'purgeTrash' ? failed('app.boom', 'boom') : await backend.call(op, input as never)) as unknown as Call
+    const { container } = render(<NotesView {...makeProps(call)} t={t} />)
+    fireEvent.click(button(container, '[data-notes-scope="trash"]'))
+    await waitFor(() => { expect(container.querySelector('[data-notes-purge]')).toBeTruthy() })
+    fireEvent.click(button(container, '[data-notes-purge]'))
+    await waitFor(() => { expect(document.querySelector('[data-confirm-cancel]')).toBeTruthy() })
+    fireEvent.click(document.querySelector('[data-confirm-cancel]') as HTMLButtonElement)
+    expect(call).not.toHaveBeenCalledWith('purgeTrash', {})
+    fireEvent.click(button(container, '[data-notes-purge]'))
+    await waitFor(() => { expect(document.querySelector('[data-confirm-accept]')).toBeTruthy() })
+    fireEvent.click(document.querySelector('[data-confirm-accept]') as HTMLButtonElement)
+    await waitFor(() => { expect(container.querySelector('[data-notes-error]')?.textContent).toContain('boom') })
+  })
+
+  it('retries a failed first read from the error state', async () => {
+    const backend = makeBackend([{ ...baseNote }])
+    let fail = true
+    const call = vi.fn(async (op: string, input: unknown) => op === 'list' && fail
+      ? failed('app.down', 'down')
+      : await backend.call(op, input as never)) as unknown as Call
+    const { container } = render(<NotesView {...makeProps(call)} t={t} />)
+    await waitFor(() => { expect(container.querySelector('[data-notes-retry]')).toBeTruthy() })
+    fail = false
+    fireEvent.click(button(container, '[data-notes-retry]'))
+    await waitFor(() => { expect(container.querySelectorAll('[data-notes-note]')).toHaveLength(1) })
+  })
+
+  it('opens the record named by a cross-application route', async () => {
+    const backend = makeBackend([{ ...baseNote }])
+    const route = { appId: 'notes', record: { appId: 'notes', kind: 'note', id: 'n1' } } as never
+    const { container } = render(<NotesView {...makeProps(backend.call, { route })} t={t} />)
+    await waitFor(() => { expect(container.querySelector('[data-notes-editor]')?.getAttribute('data-notes-note-id')).toBe('n1') })
+  })
+
   it('creates a draft and opens it in source mode', async () => {
     const backend = makeBackend([{ ...baseNote }])
     const { container } = render(<NotesView {...makeProps(backend.call)} t={t} />)
@@ -625,18 +745,56 @@ describe('NotesView', () => {
     fireEvent.click(button(container, '[data-notes-new]'))
     await waitFor(() => { expect(backend.call).toHaveBeenCalledWith('create', { body: '# 新笔记\n\n', tags: [] }) })
     await waitFor(() => { expect(container.querySelector('[data-notes-note="n_2"]')).toBeTruthy() })
-    // The editor may land in preview first when the create and open effects
-    // settle in the opposite order; switch to source explicitly.
-    if (container.querySelector('[data-notes-source]') === null) {
-      fireEvent.click(button(container, '[data-notes-toggle-mode]'))
-    }
+    // A just-created note opens in source mode even when the create and open
+    // effects settle in the opposite order; the stale open is discarded.
     await waitFor(() => { expect(container.querySelector('[data-notes-source]')).toBeTruthy() }, { timeout: 10000 })
     expect((container.querySelector('[data-notes-source]') as HTMLTextAreaElement).value).toBe('# 新笔记\n\n')
     expect(container.querySelector('[data-notes-note="n_2"]')).toBeTruthy()
     // A new note is an editing action: the caret must be in the body, not on
-    // the list button the human just left behind.
-    expect(document.activeElement).toBe(container.querySelector('[data-notes-source]'))
+    // the list button the human just left behind. React 19 flushes the focus
+    // effect after the render that reveals the editor, and the component also
+    // retries at 150ms when a closing dialog dropped focus to the body.
+    await waitFor(() => { expect(document.activeElement).toBe(container.querySelector('[data-notes-source]')) })
   }, 15000)
+
+  it('duplicates the open note and selects the copy', async () => {
+    const backend = makeBackend([{ ...baseNote }])
+    const { container } = render(<NotesView {...makeProps(backend.call)} t={t} />)
+    await waitFor(() => { expect(container.querySelector('[data-notes-duplicate]')).toBeTruthy() })
+    fireEvent.click(button(container, '[data-notes-duplicate]'))
+    await waitFor(() => { expect(backend.call).toHaveBeenCalledWith('duplicate', { id: 'n1' }) })
+    // The list refreshes and the copy becomes the editor's note.
+    await waitFor(() => { expect(container.querySelector('[data-notes-note="n_2"]')).toBeTruthy() })
+    await waitFor(() => { expect(container.querySelector('[data-notes-editor]')?.getAttribute('data-notes-note-id')).toBe('n_2') })
+    expect(backend.notes).toHaveLength(2)
+    expect(backend.notes[1]).toMatchObject({ title: '# Hello 副本', tags: ['a'], version: 1 })
+  })
+
+  it('keeps the draft and skips the duplicate when it cannot be saved first', async () => {
+    const backend = makeBackend([{ ...baseNote }])
+    const call = vi.fn(async (op: string, args: never) => (
+      op === 'update' ? failed('app.stale-version', 'stale') : await backend.call(op, args)
+    ))
+    const { container } = render(<NotesView {...makeProps(call as never)} t={t} />)
+    await waitFor(() => { expect(container.querySelector('[data-notes-tags]')).toBeTruthy() })
+    fireEvent.change(container.querySelector('[data-notes-tags]') as HTMLInputElement, { target: { value: 'a, changed' } })
+    fireEvent.click(button(container, '[data-notes-duplicate]'))
+    await waitFor(() => { expect(container.querySelector('[data-notes-conflict]')).toBeTruthy() })
+    expect(call).not.toHaveBeenCalledWith('duplicate', expect.anything())
+  })
+
+  it('reports a duplicate the host refuses instead of selecting nothing', async () => {
+    const backend = makeBackend([{ ...baseNote }])
+    const call = vi.fn(async (op: string, args: never) => (
+      op === 'duplicate' ? failed('not-found', 'missing') : await backend.call(op, args)
+    ))
+    const { container } = render(<NotesView {...makeProps(call as never)} t={t} />)
+    await waitFor(() => { expect(container.querySelector('[data-notes-duplicate]')).toBeTruthy() })
+    fireEvent.click(button(container, '[data-notes-duplicate]'))
+    await waitFor(() => { expect(container.querySelector('[data-notes-error]')?.textContent).toContain('missing') })
+    // The editor still shows the note the human was on; nothing was selected.
+    expect(container.querySelector('[data-notes-editor]')?.getAttribute('data-notes-note-id')).toBe('n1')
+  })
 
   it('keeps a typed comma while editing tags and accepts the full-width comma', async () => {
     const backend = makeBackend([{ ...baseNote, tags: ['a'] }])
@@ -673,7 +831,9 @@ describe('NotesView', () => {
     const { container } = render(<NotesView {...props} t={t} />)
     await waitFor(() => { expect(container.querySelector('[data-notes-preview] h1')?.textContent).toBe('Hello') })
     expect(report).toHaveBeenCalledWith({ label: '笔记' })
-    expect(report).toHaveBeenCalledWith(expect.objectContaining({ record: { appId: 'notes', kind: 'note', id: 'n1' }, view: 'editor' }))
+    await waitFor(() => {
+      expect(report).toHaveBeenCalledWith(expect.objectContaining({ record: { appId: 'notes', kind: 'note', id: 'n1' }, view: 'editor' }))
+    })
     expect(await guard?.()).toBe(true)
 
     fireEvent.click(button(container, '[data-notes-toggle-mode]'))
@@ -1009,11 +1169,11 @@ describe('NotesView', () => {
     const { container } = render(<NotesView {...makeProps(call)} t={t} />)
     await waitFor(() => { expect(container.querySelector('[data-notes-attachment-empty]')).toBeTruthy() })
     fireEvent.click(button(container, '[data-notes-export]'))
-    await waitFor(() => { expect(container.querySelector('[data-notes-notice]')?.textContent).toContain('2 个附件未包含字节') })
+    await waitFor(() => { expect(document.querySelector('[data-notes-notice]')?.textContent).toContain('2 个附件未包含字节') })
     const file = new File(['{"schemaVersion":1,"notes":[]}'], 'notes.json', { type: 'application/json' })
     Object.defineProperty(file, 'text', { value: async () => '{"schemaVersion":1,"notes":[]}' })
     fireEvent.change(container.querySelector('[data-notes-import-input]') as HTMLInputElement, { target: { files: [file] } })
-    await waitFor(() => { expect(container.querySelector('[data-notes-notice]')?.textContent).toBe('已导入 2 条；写入附件 1 个，缺失 1 个。') })
+    await waitFor(() => { expect(document.querySelector('[data-notes-notice]')?.textContent).toBe('已导入 2 条；写入附件 1 个，缺失 1 个。') })
   })
 
   it('summarizes the open note through the model operation and closes the summary', async () => {
@@ -1054,7 +1214,7 @@ describe('NotesView', () => {
     first.unmount()
 
     const silent = vi.fn(async (op: string, args: Record<string, unknown>) => op === 'summarize'
-      ? { callId: 'c', status: 'failed' } as never
+      ? { callId: 'c', status: 'failed', error: { code: 'app.model-failed', message: '' } } as never
       : backend.call(op, args as never) as never) as unknown as Call
     const second = render(<NotesView {...makeProps(silent)} t={t} />)
     await waitFor(() => { expect(second.container.querySelector('[data-notes-preview]')).toBeTruthy() })
@@ -1107,5 +1267,62 @@ describe('NotesView', () => {
     fireEvent.change(container.querySelector('[data-notes-source]') as HTMLTextAreaElement, { target: { value: '# Hello\n\ndirty' } })
     fireEvent.click(container.querySelector('[data-notes-tag="c"]') as HTMLButtonElement)
     await waitFor(() => { expect(backend.call).toHaveBeenCalledWith('update', expect.objectContaining({ body: '# Hello\n\ndirty' })) })
+  })
+
+  it('keeps the draft and the list when a switch cannot save', async () => {
+    const backend = makeBackend([baseNote])
+    const call = vi.fn(async (op: string, input: Parameters<Call>[1]) => op === 'update'
+      ? failed('save-failed', 'save failed')
+      : backend.call(op, input)) as unknown as Call
+    const { container } = render(<NotesView {...makeProps(call)} t={t} />)
+    await waitFor(() => { expect(container.querySelector('[data-notes-preview]')).toBeTruthy() })
+    fireEvent.click(container.querySelector('[data-notes-toggle-mode]') as HTMLButtonElement)
+    fireEvent.change(container.querySelector('[data-notes-source]') as HTMLTextAreaElement, { target: { value: '# Hello\n\nchanged draft' } })
+    fireEvent.click(container.querySelector('[data-notes-scope="favorites"]') as HTMLButtonElement)
+    await waitFor(() => { expect(container.querySelector('[data-notes-save-error]')).toBeTruthy() })
+    expect(container.querySelector('[data-notes-page]')?.getAttribute('data-notes-scope')).toBe('all')
+    expect((container.querySelector('[data-notes-source]') as HTMLTextAreaElement).value).toContain('changed draft')
+  })
+
+  it('locks the editor while a new note is being created', async () => {
+    const backend = makeBackend([baseNote])
+    let resolveCreate: ((outcome: Outcome) => void) | undefined
+    const call = vi.fn((op: string, input: Parameters<Call>[1]) => op === 'create'
+      ? new Promise<Outcome>((resolve) => { resolveCreate = resolve })
+      : backend.call(op, input)) as unknown as Call
+    const { container } = render(<NotesView {...makeProps(call)} t={t} />)
+    await waitFor(() => { expect(container.querySelector('[data-notes-preview]')).toBeTruthy() })
+    fireEvent.click(container.querySelector('[data-notes-toggle-mode]') as HTMLButtonElement)
+    fireEvent.click(container.querySelector('[data-notes-new]') as HTMLButtonElement)
+    await waitFor(() => { expect((container.querySelector('[data-notes-new]') as HTMLButtonElement).disabled).toBe(true) })
+    expect((container.querySelector('[data-notes-source]') as HTMLTextAreaElement).readOnly).toBe(true)
+    await act(async () => {
+      resolveCreate?.(ok({ ...baseNote, id: 'n9', title: '# 新笔记', body: '# 新笔记', version: 2 }))
+    })
+    await waitFor(() => { expect((container.querySelector('[data-notes-new]') as HTMLButtonElement).disabled).toBe(false) })
+  })
+
+  it('keeps a way back when the detail pane has no draft', async () => {
+    const snapshot = { detailOpen: true }
+    const ui = { getSnapshot: () => snapshot, set: vi.fn(), subscribe: () => () => undefined }
+    const backend = makeBackend([])
+    const { container } = render(<NotesView {...makeProps(backend.call, { ui: ui as never })} t={t} />)
+    await waitFor(() => { expect(container.querySelector('[data-notes-select]')).toBeTruthy() })
+    expect(container.querySelector('[data-notes-page]')?.getAttribute('data-notes-mobile-pane')).toBe('detail')
+    const back = container.querySelector('[data-notes-back]') as HTMLElement
+    expect(back).toBeTruthy()
+    fireEvent.click(back)
+    expect(ui.set).toHaveBeenCalledWith({ detailOpen: false })
+  })
+
+  it('calls the reversible action move-to-trash', async () => {
+    const backend = makeBackend([baseNote])
+    const { container } = render(<NotesView {...makeProps(backend.call)} t={t} />)
+    await waitFor(() => { expect(container.querySelector('[data-notes-preview]')).toBeTruthy() })
+    expect((container.querySelector('[data-notes-delete]') as HTMLElement).textContent).toBe('移到回收站')
+    fireEvent.click(container.querySelector('[data-notes-delete]') as HTMLElement)
+    await waitFor(() => { expect(document.querySelector('[data-notes-delete-confirm]')).toBeTruthy() })
+    expect(document.body.textContent).toContain('移到回收站？')
+    expect(document.querySelector('[data-notes-delete-confirm]')?.textContent).toBe('移到回收站')
   })
 })

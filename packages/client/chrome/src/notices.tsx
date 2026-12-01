@@ -13,9 +13,13 @@
  *
  * The stack is deliberately small — the two newest notices, then a count — and
  * it never takes focus: reading it cannot interrupt the work that produced it.
+ * Both surfaces portal to the body: they are fixed to the viewport, and the
+ * application page column is a query container that would otherwise anchor them
+ * to the page instead.
  * @module @matrix1001/dsh-application-harness-client-chrome/notices
  */
-import type { ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import css from './shell.module.css'
 
 /** One action on a notice. */
@@ -46,6 +50,91 @@ export interface NoticeItem {
   readonly anchor?: Readonly<Record<string, string>> | undefined
 }
 
+/** One transient result a page asks the shared notice layer to show. */
+export interface NoticeInput {
+  /** The already-localized text. */
+  readonly text: string
+  /** Severity, which chooses the edge colour and the live-region role. */
+  readonly tone?: 'error' | 'warning' | 'info'
+  /** Actions shown in the notice (the caller owns what they do). */
+  readonly actions?: readonly NoticeAction[]
+  /** Data anchors forwarded to the notice element. */
+  readonly anchor?: Readonly<Record<string, string>> | undefined
+  /** How long the notice stays; defaults to the controller's default. */
+  readonly durationMs?: number
+  /**
+   * What the notice's end means to the caller (timeout, replacement or an
+   * explicit dismiss). The undo window uses this to drop its restore offer.
+   */
+  readonly onExpire?: () => void
+}
+
+/** The single-notice controller a page keeps for its transient results. */
+export interface NoticeController {
+  /** The notice to render, or undefined when nothing is showing. */
+  readonly notice: NoticeItem | undefined
+  /** Replace the current notice (ending it, including its `onExpire`). */
+  notify: (input: NoticeInput) => void
+  /** End the current notice now. */
+  dismiss: () => void
+}
+
+/**
+ * Own one transient notice: a newer result replaces the current one and the
+ * notice ends on its own after `durationMs`. The page owns the text and the
+ * actions; this hook only owns the clock and the identity. Rendering stays in
+ * {@link NoticeLayer} (portalled to the body, so the page column's containment
+ * cannot anchor it).
+ * @param defaultDurationMs - the lifetime of a notice that does not set one.
+ * @returns the current notice plus `notify`/`dismiss`.
+ */
+export function useNotice(defaultDurationMs = 4000): NoticeController {
+  const [notice, setNotice] = useState<NoticeItem>()
+  const timer = useRef<number | undefined>(undefined)
+  const expire = useRef<(() => void) | undefined>(undefined)
+  const sequence = useRef(0)
+
+  const end = useCallback((): void => {
+    if (timer.current !== undefined) window.clearTimeout(timer.current)
+    timer.current = undefined
+    const onExpire = expire.current
+    expire.current = undefined
+    setNotice(undefined)
+    onExpire?.()
+  }, [])
+
+  const dismiss = useCallback((): void => { end() }, [end])
+
+  const notify = useCallback((input: NoticeInput): void => {
+    // A replaced notice has ended too: its caller must stop offering its action.
+    if (timer.current !== undefined) window.clearTimeout(timer.current)
+    expire.current?.()
+    sequence.current += 1
+    const id = `notice-${String(sequence.current)}`
+    expire.current = input.onExpire
+    setNotice({
+      id,
+      text: input.text,
+      ...(input.tone === undefined ? {} : { tone: input.tone }),
+      ...(input.actions === undefined ? {} : { actions: input.actions }),
+      ...(input.anchor === undefined ? {} : { anchor: input.anchor }),
+    })
+    timer.current = window.setTimeout(() => {
+      timer.current = undefined
+      const onExpire = expire.current
+      expire.current = undefined
+      setNotice(undefined)
+      onExpire?.()
+    }, input.durationMs ?? defaultDurationMs)
+  }, [defaultDurationMs])
+
+  useEffect(() => () => {
+    if (timer.current !== undefined) window.clearTimeout(timer.current)
+  }, [])
+
+  return { notice, notify, dismiss }
+}
+
 /**
  * Render a page's notices as a floating stack (nothing is added to the flow).
  * @param props - the notices and the stack's accessible name.
@@ -54,7 +143,7 @@ export interface NoticeItem {
 export function NoticeLayer({ items, label }: { items: readonly NoticeItem[]; label: string }): ReactNode {
   if (items.length === 0) return null
   const shown = items.slice(0, 2)
-  return (
+  return createPortal((
     <div className={css.noticeLayer} data-notice-layer role="region" aria-label={label}>
       {shown.map(item => (
         <div
@@ -85,7 +174,7 @@ export function NoticeLayer({ items, label }: { items: readonly NoticeItem[]; la
       ))}
       {items.length > shown.length && <p className={css.noticeMore}>+{items.length - shown.length}</p>}
     </div>
-  )
+  ), document.body)
 }
 
 /**
@@ -96,5 +185,8 @@ export function NoticeLayer({ items, label }: { items: readonly NoticeItem[]; la
  * @returns the bar.
  */
 export function BusyBar({ label }: { label: string }): ReactNode {
-  return <div className={css.busyBar} role="progressbar" aria-label={label} data-busy-bar><span /></div>
+  return createPortal(
+    <div className={css.busyBar} role="progressbar" aria-label={label} data-busy-bar><span /></div>,
+    document.body,
+  )
 }

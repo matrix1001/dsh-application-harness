@@ -19,6 +19,7 @@ pnpm run test                       # 业务单元测试
 pnpm run test:coverage              # 覆盖率：核心包 100% + 全局地板 + 改动行
 pnpm run check:docs                 # 文档链接、锚点、索引、命令名与字数门禁
 pnpm run build                      # 构建（本机即发布构建）
+pnpm run build:app -- <app>         # 只构建一个应用；日常实例监听 apps/ 时自动重载该应用
 pnpm run release:check              # 发布前完整检查
 node scripts/test-plugin-local.mjs  # 自包含 tarball 安装验收
 ```
@@ -34,7 +35,9 @@ node scripts/test-plugin-local.mjs  # 自包含 tarball 安装验收
 - `packages/typert/protocol`：跟随平台线的 vendored 协议壳。
 - `scripts/`：构建、发布、验收和契约脚本；`docs/`：设计与操作文档；`.platform-src/`：从安装线生成的测试源码夹具（gitignored，不手改）。
 - `skills/application-harness-maintenance/`：本仓维护审查 skill；只作为仓库文件，不自动安装到 DSH profile。
+- `skills/application-harness-platform-upgrade/`：DSH 平台线升级适配 skill；只作为仓库文件。
 - `skills/application-harness-app-development/`：面向应用作者的接入 skill；同样只作为仓库文件。
+- `skills/application-harness-release/`：本仓发布操作 skill；同样只作为仓库文件，不自动安装到 DSH profile。
 
 ## 修改约束
 
@@ -80,7 +83,7 @@ Git 配置污染时在命令前加 `GIT_CONFIG_COUNT=0`；pnpm shim 无法执行
 - `.platform-src/` 是 `scripts/sync-platform-fixture.mjs` 从 `node_modules` 生成的客户端测试夹具（平台 client 入口是模块表 bundle，Node 里只能读源码）；`deps` 与 `--set` 自动刷新，`--check` 进 `release:check`。
 - `packages/bundle/app-harness/deployment.yml` 是部署声明真源；改应用行后运行 `node scripts/generate-bundle-patch.mjs` 和 `--check`，不手改生成段。
 - 使用 `scripts/setup.mjs` 刷新 profile；不覆盖平台维护的用户设置、插件依赖和构建批准。
-- host/client 改动必须重建；client 重建后手动刷新，host 改动重启 dev。`--hmr` 是实验性 host HMR，不作为稳定契约。
+- 应用 host/view 改动用 `pnpm run build:app` 重建，默认以 `pnpm start` 启动的日常实例会监听 `apps/` 并自动重载该应用行；client 重建后刷新页面。框架、bundle 接线和平台改动仍需重建并重启宿主；`--hmr` 是实验性宿主 HMR，不作为稳定契约。详见[开发操作](docs/DEVELOPMENT.md)。
 
 ## 验证
 

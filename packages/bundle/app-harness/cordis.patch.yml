@@ -81,12 +81,11 @@
         modelSelectionsPath: !!js dshHomePath('application-harness/model-selections.json')
         modelUsagePath: !!js dshHomePath('application-harness/model-usage.json')
         modelLimitsPath: !!js dshHomePath('application-harness/model-limits.json')
-        developmentPath: !!js dshHomePath('application-harness/development.json')
         onboardingPath: !!js dshHomePath('application-harness/onboarding.json')
         historyPath: !!js dshHomePath('application-harness/history.jsonl')
         tasksPath: !!js dshHomePath('application-harness/tasks.jsonl')
         delegationsPath: !!js dshHomePath('application-harness/delegations.json')
-        conversationPath: !!js dshHomePath('application-harness/app-conversation.json')
+        settingsPath: !!js dshHomePath('application-harness/settings.json')
 
     # The harness network capability (ctx.applicationHttp): applications make outbound
     # requests through it; an application declares no transport policy of its own.
@@ -108,27 +107,27 @@
 
     # --- generated application rows (do not edit below; node scripts/generate-bundle-patch.mjs) ---
     # 示例应用/视图行（真源 = 各包的 package.json `dsh.appRow` 声明）
-    - id: git-browser
-      name: '@matrix1001/dsh-application-harness-git-browser'
-      config:
-        timeoutMs: 10000
     - id: home
       name: '@matrix1001/dsh-application-harness-home'
-    - id: inbox
-      name: '@matrix1001/dsh-application-harness-inbox'
     - id: notes
       name: '@matrix1001/dsh-application-harness-notes'
       config:
         attachmentsPath: !!js dshHomePath('application-harness/notes/attachments')
     - id: todo
       name: '@matrix1001/dsh-application-harness-todo'
-    - id: client-ui-git-browser
-      name: '@matrix1001/dsh-application-harness-git-browser-view'
+    - id: inbox
+      name: '@matrix1001/dsh-application-harness-inbox'
+    - id: git-browser
+      name: '@matrix1001/dsh-application-harness-git-browser'
+      config:
+        timeoutMs: 10000
     - id: client-ui-home
       name: '@matrix1001/dsh-application-harness-home-view'
-    - id: client-ui-inbox
-      name: '@matrix1001/dsh-application-harness-inbox-view'
     - id: client-ui-notes
       name: '@matrix1001/dsh-application-harness-notes-view'
     - id: client-ui-todo
       name: '@matrix1001/dsh-application-harness-todo-view'
+    - id: client-ui-inbox
+      name: '@matrix1001/dsh-application-harness-inbox-view'
+    - id: client-ui-git-browser
+      name: '@matrix1001/dsh-application-harness-git-browser-view'

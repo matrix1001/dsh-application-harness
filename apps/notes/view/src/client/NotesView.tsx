@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useVirtualizer } from '@tanstack/react-virtual'
 import type { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { type ApplicationViewProps } from '@matrix1001/dsh-application-harness-client-applications/client'
-import { EmptyState, ReadFailure, TabBar, failureKindOf, hasAppCode, isPermissionKind, outcomeMessage, outcomeValue, renderMarkdown, useConfirm, useUiChoice, useUiField, type FailureKind } from '@matrix1001/dsh-application-harness-client-chrome'
+import { EmptyState, NoticeLayer, ReadFailure, TabBar, failureKindOf, formatMediumDateTime, formatMonthDay, formatTimeOfDay, formatYearMonthDay, hasAppCode, isPermissionKind, outcomeFailure, outcomeMessage, outcomeValue, renderMarkdown, useConfirm, useNotice, useScrollMemory, useUiChoice, useUiField, useViewportReport, type FailureDetail, type FailureKind } from '@matrix1001/dsh-application-harness-client-chrome'
 import { Button, FenceCodeBlock, Modal } from '@matrix1001/dsh-application-harness-client-chrome'
 import { NS, type NotesKey } from './locales.ts'
 import css from './NotesView.module.css'
@@ -58,10 +59,9 @@ const SAVE_LABELS: Record<Exclude<SaveState, 'idle'>, NotesKey> = {
   conflict: 'view.conflictShort',
 }
 
-const SHORT_TIME = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' })
-const MONTH_DAY = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
-const YEAR_MONTH_DAY = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
-const FULL_TIME = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+/** Long lists window themselves; short lists keep the simple, fully rendered DOM. */
+const NOTE_LIST_VIRTUALIZE_AT = 40
+
 function tagsKey(tags: readonly string[]): string {
   return tags.join('\u0000')
 }
@@ -89,17 +89,46 @@ function countWords(body: string): number {
 function formatNoteTime(timestamp: number, t: NotesTranslate): string {
   const now = new Date()
   const date = new Date(timestamp)
-  if (date.toDateString() === now.toDateString()) return SHORT_TIME.format(date)
+  if (date.toDateString() === now.toDateString()) return formatTimeOfDay(timestamp)
   const yesterday = new Date(now)
   yesterday.setDate(now.getDate() - 1)
-  if (date.toDateString() === yesterday.toDateString()) return `${t('view.yesterday')} ${SHORT_TIME.format(date)}`
-  if (date.getFullYear() === now.getFullYear()) return MONTH_DAY.format(date)
-  return YEAR_MONTH_DAY.format(date)
+  if (date.toDateString() === yesterday.toDateString()) return `${t('view.yesterday')} ${formatTimeOfDay(timestamp)}`
+  if (date.getFullYear() === now.getFullYear()) return formatMonthDay(timestamp)
+  return formatYearMonthDay(timestamp)
 }
 
 function formatFullTime(timestamp: number): string {
-  return FULL_TIME.format(new Date(timestamp))
+  return formatMediumDateTime(timestamp)
 }
+
+/** One list row; memoized because a draft keystroke re-renders the page, not the list data. */
+const NoteRow = memo(function NoteRow({ note, selected, t, onSelect }: {
+  readonly note: NoteSummary
+  readonly selected: boolean
+  readonly t: NotesTranslate
+  readonly onSelect: (id: string) => void
+}) {
+  return (
+    <button
+      type="button"
+      className={`${css.noteRow} ${selected ? css.noteActive : ''}`}
+      onClick={() => { onSelect(note.id) }}
+      data-notes-note={note.id}
+      data-notes-pinned={note.pinned ? 'true' : 'false'}
+      data-notes-deleted={note.deletedAt !== undefined ? 'true' : 'false'}
+    >
+      <span className={css.rowTop}>
+        <span className={css.rowTitle}>{displayTitle(note.title, t('view.untitled'))}</span>
+        {note.pinned ? <span className={css.pinBadge}>{t('view.pinnedBadge')}</span> : null}
+      </span>
+      <span className={css.rowMeta}>
+        {note.tags.slice(0, 3).map(value => <span key={value} className={css.tag}>{value}</span>)}
+        {note.deletedAt !== undefined ? <span className={css.trashBadge}>{t('view.trash')}</span> : null}
+        <span className={css.rowTime} data-notes-time>{formatNoteTime(note.updatedAt, t)}</span>
+      </span>
+    </button>
+  )
+})
 
 /** Encode exact bytes as canonical base64 for the attachment operation. */
 function bytesToBase64(bytes: Uint8Array): string {
@@ -147,7 +176,7 @@ export function NotesPage({ locale, ...props }: NotesPageProps) {
  * shell's `call` face, so a revoked storage grant or a stale version is
  * reported by the same operation path the agent uses.
  */
-export function NotesView({ call, running, onChanged, pageContext, drafts, registerLeaveGuard, route, ui, openManagement, t }: NotesViewProps) {
+export function NotesView({ call, running, onChanged, pageContext, drafts, registerLeaveGuard, route, ui, viewport, openManagement, t }: NotesViewProps) {
   const [notes, setNotes] = useState<NoteSummary[]>([])
   const [selected, setSelected] = useUiField<string | undefined>(ui, 'selected', undefined, (value): value is string | undefined => value === undefined || typeof value === 'string')
   const [draft, setDraft] = useState<Note>()
@@ -162,14 +191,16 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
   const [query, setQuery] = useUiField<string>(ui, 'query', '', (value): value is string => typeof value === 'string')
   const [loaded, setLoaded] = useState(false)
   const [loading, setLoading] = useState(true)
+  useViewportReport(viewport, `notes:${scope}:${tag ?? ''}`, loaded)
   const [loadError, setLoadError] = useState<string>()
-  const [readFailure, setReadFailure] = useState<{ readonly kind: FailureKind; readonly code?: string; readonly message?: string }>()
+  const [readFailure, setReadFailure] = useState<{ readonly kind: FailureKind } & FailureDetail>()
   const loadedRef = useRef(false)
   loadedRef.current = loaded
   const [searchResults, setSearchResults] = useState<NoteSummary[]>()
   const searchSeq = useRef(0)
   const [error, setError] = useState<string>()
   const [saving, setSaving] = useState(false)
+  const [creating, setCreating] = useState(false)
   const [saveError, setSaveError] = useState<string>()
   const [saveErrorPermission, setSaveErrorPermission] = useState(false)
   const [conflict, setConflict] = useState<string>()
@@ -177,6 +208,7 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleteBusy, setDeleteBusy] = useState(false)
   const { confirm: confirmLeave, dialog: confirmDialog } = useConfirm()
+  const { confirm: confirmPurge, dialog: purgeDialog } = useConfirm()
   // Removing an attachment deletes its bytes for good: confirm first, through
   // the same shared layer the leave guard uses.
   const { confirm: confirmAttachmentDelete, dialog: attachmentConfirmDialog } = useConfirm()
@@ -186,22 +218,36 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
   const [shareError, setShareError] = useState<string>()
   const [attachmentBusy, setAttachmentBusy] = useState(false)
   const [attachmentError, setAttachmentError] = useState<string>()
-  const [notice, setNotice] = useState<string>()
+  const { notice, notify, dismiss } = useNotice()
   const [tagEditing, setTagEditing] = useState(false)
   const [tagText, setTagText] = useState('')
   const importRef = useRef<HTMLInputElement>(null)
   const attachmentRef = useRef<HTMLInputElement>(null)
   const sourceRef = useRef<HTMLTextAreaElement>(null)
-  const focusNewRef = useRef(false)
+  /** The note a just-finished create wants the caret in; consumed only by its own draft. */
+  const focusNewId = useRef<string | undefined>(undefined)
+  const focusTimers = useRef<{ short?: number; late?: number }>({})
+  const clearFocusTimers = useCallback(() => {
+    if (focusTimers.current.short !== undefined) window.clearTimeout(focusTimers.current.short)
+    if (focusTimers.current.late !== undefined) window.clearTimeout(focusTimers.current.late)
+    focusTimers.current = {}
+  }, [])
+  /** Latest open request; responses from an earlier selection are discarded. */
+  const openSeq = useRef(0)
+  /**
+   * An explicit open's target. While set, the selection belongs to that open,
+   * so the “select the first visible row” effect must not race it.
+   */
+  const pendingSelect = useRef<string | undefined>(undefined)
   const savingRef = useRef(false)
-  const saveInFlightRef = useRef<Promise<boolean>>()
-  const newNoteIdRef = useRef<string>()
+  const saveInFlightRef = useRef<Promise<boolean> | undefined>(undefined)
+  const newNoteIdRef = useRef<string | undefined>(undefined)
   const tRef = useRef(t)
   tRef.current = t
-  const draftRef = useRef<Note>()
+  const draftRef = useRef<Note | undefined>(undefined)
   draftRef.current = draft
   const revisionRef = useRef(0)
-  const savedRef = useRef<Note>()
+  const savedRef = useRef<Note | undefined>(undefined)
   savedRef.current = saved
   const pageContextRef = useRef(pageContext)
   pageContextRef.current = pageContext
@@ -256,19 +302,11 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
     setLoading(false)
     const list = outcomeValue<NoteSummary[]>(outcome)
     if (list === undefined) {
-      const kind = failureKindOf(outcome)
-      const failed = outcome !== undefined && outcome.status !== 'success' && outcome.status !== 'cancelled'
-      const code = failed ? outcome.error?.code : undefined
-      const message = failed ? outcome.error?.message : undefined
       // A first read that could not answer is a READ FAILURE, not an empty
       // list: the page says so and offers the permission/re-read action itself.
       // A later refresh keeps the notes already read and marks the refresh.
       if (loadedRef.current) { setLoadError(tRef.current('view.loadFailed')); return }
-      setReadFailure({
-        kind,
-        ...(code === undefined ? {} : { code }),
-        ...(message === undefined ? {} : { message }),
-      })
+      setReadFailure(outcomeFailure(outcome))
       setLoadError(undefined)
       return
     }
@@ -300,7 +338,13 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
   }, [call, notes, query, scope])
 
   const openNote = useCallback(async (id: string) => {
+    // The create/duplicate paths change the selection while an earlier open is
+    // still in flight. Only the newest request may publish a draft: a stale
+    // response switching the editor back would remount it and drop the caret
+    // that create just placed.
+    const seq = ++openSeq.current
     const outcome = await call('get', { id })
+    if (seq !== openSeq.current) return
     const note = outcomeValue<Note>(outcome)
     if (note === undefined) {
       setError(outcomeMessage(outcome) ?? tRef.current('view.loadFailed'))
@@ -328,25 +372,31 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
   }, [call])
 
   useEffect(() => {
-    if (!focusNewRef.current || preview) return undefined
-    focusNewRef.current = false
+    // The create/open effects can settle in either order. Consume the focus
+    // intent only when THIS draft is the new note, so a render carrying the
+    // previous draft cannot spend it before the new editor exists.
+    const target = focusNewId.current
+    if (target === undefined || preview || draft?.id !== target) return undefined
+    clearFocusTimers()
     sourceRef.current?.focus()
     // An onboarding/leave dialog can finish closing just after the editor
     // mounts and drop focus to the body; put the caret back once, without
     // stealing it from a control the human actually selected.
-    const timer = window.setTimeout(() => {
+    /* v8 ignore next 3 -- the synchronous focus above is the contract; this retry only fires when a closing dialog drops focus to the body */
+    focusTimers.current.short = window.setTimeout(() => {
       if (document.activeElement === document.body) sourceRef.current?.focus()
     }, 150)
     // A page mount can settle a second time after a slow route/transition; one
     // late retry avoids leaving a brand-new draft unfocused on the body.
-    const late = window.setTimeout(() => {
+    /* v8 ignore next 3 -- the synchronous focus above is the contract; this late retry covers a slow route remount */
+    focusTimers.current.late = window.setTimeout(() => {
       if (document.activeElement === document.body) sourceRef.current?.focus()
     }, 450)
-    return () => { window.clearTimeout(timer); window.clearTimeout(late) }
-  }, [draft?.id, preview])
+    return clearFocusTimers
+  }, [clearFocusTimers, draft?.id, preview])
 
   useEffect(() => {
-    if (selected === undefined) { setDraft(undefined); setSaved(undefined); return }
+    if (selected === undefined) { openSeq.current += 1; setDraft(undefined); setSaved(undefined); return }
     void openNote(selected)
   }, [selected, openNote])
 
@@ -432,11 +482,33 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
     })
   }, [notes, query, searchResults, scope, tag])
 
+  const noteListRef = useRef<HTMLDivElement>(null)
+  useScrollMemory(noteListRef, { key: `notes:${scope}:${tag ?? ''}`, ready: loaded })
+  const virtualizeNotes = visible.length > NOTE_LIST_VIRTUALIZE_AT
+  const noteVirtualizer = useVirtualizer({
+    count: visible.length,
+    // jsdom/test layout reports zero height; keep the initial rect then instead
+    // of letting the virtualizer collapse to no rows.
+    getScrollElement: () => (noteListRef.current?.clientHeight ?? 0) > 0 ? noteListRef.current : null,
+    estimateSize: () => 72,
+    overscan: 6,
+    initialRect: { width: 320, height: 720 },
+  })
+
   // A scope/tag change (or a deletion) must not leave the editor on a note the
   // active view no longer contains. A plain search does not move the editor:
   // filtering the list is not a reason to throw away an open draft.
   useEffect(() => {
     if (!loaded) return
+    // An explicit open owns the selection until a human navigates; auto-
+    // selecting the first row here would race create/duplicate/restore and
+    // reopen the previous note when its async open lands late. Follow the
+    // pending target instead, even before its row appears in the list.
+    const pending = pendingSelect.current
+    if (pending !== undefined) {
+      if (selected !== pending) setSelected(pending)
+      return
+    }
     const current = selected === undefined ? undefined : notes.find(note => note.id === selected)
     const inScope = current !== undefined
       && (scope === 'trash' ? current.deletedAt !== undefined : current.deletedAt === undefined)
@@ -483,7 +555,6 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
       setSaveError(undefined)
       setConflict(undefined)
       if (draftRef.current === snapshot) setDraft(note)
-      await load()
       return true
     })()
     saveInFlightRef.current = run
@@ -494,7 +565,7 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
       savingRef.current = false
       setSaving(false)
     }
-  }, [call, load])
+  }, [call])
 
   useEffect(() => {
     if (draft === undefined || saved === undefined || draft.deletedAt !== undefined || conflict !== undefined) return undefined
@@ -513,6 +584,8 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
       setTag(undefined)
       setQuery('')
       newNoteIdRef.current = undefined
+      pendingSelect.current = target.id
+      focusNewId.current = undefined
       setSelected(target.id)
       setDetailOpen(true)
     })()
@@ -523,23 +596,41 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
     // user here with the failure visible instead of silently discarding it.
     if (!(await persist())) return
     newNoteIdRef.current = undefined
+    pendingSelect.current = undefined
+    focusNewId.current = undefined
     setSelected(id)
     setDetailOpen(true)
   }, [persist, setDetailOpen, setSelected])
 
-  const chooseScope = useCallback((next: Scope) => {
-    if (dirty) void persist()
+  const chooseScope = useCallback(async (next: Scope): Promise<void> => {
+    // Switching is a leave: if the draft cannot be saved, stay here with the
+    // failure visible instead of discarding it.
+    if (dirty && !(await persist())) return
+    pendingSelect.current = undefined
+    focusNewId.current = undefined
     setScope(next)
     setTag(undefined)
     setDetailOpen(false)
   }, [dirty, persist, setDetailOpen, setScope, setTag])
 
-  const chooseTag = useCallback((name: string) => {
-    if (dirty) void persist()
+  const chooseTag = useCallback(async (name: string): Promise<void> => {
+    if (dirty && !(await persist())) return
+    pendingSelect.current = undefined
+    focusNewId.current = undefined
     setTag(tag === name ? undefined : name)
     setScope('all')
     setDetailOpen(false)
   }, [dirty, persist, setDetailOpen, setScope, setTag, tag])
+
+  /** Apply one tag from the list-head filter (no toggle: the empty value clears). */
+  const filterByTag = useCallback(async (name: string | undefined): Promise<void> => {
+    if (dirty && !(await persist())) return
+    pendingSelect.current = undefined
+    focusNewId.current = undefined
+    setTag(name)
+    setScope('all')
+    setDetailOpen(false)
+  }, [dirty, persist, setDetailOpen, setScope, setTag])
 
   const changeBody = useCallback((body: string) => {
     setDraft(current => current === undefined ? current : { ...current, body })
@@ -557,25 +648,51 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
   }, [])
 
   const create = useCallback(async () => {
+    if (creating) return
+    setCreating(true)
+    try {
+      if (!(await persist())) return
+      const outcome = await call('create', { body: tRef.current('view.newBody'), tags: [] })
+      const note = outcomeValue<Note>(outcome)
+      if (note === undefined) { setError(outcomeMessage(outcome) ?? tRef.current('view.saveFailed')); return }
+      newNoteIdRef.current = note.id
+      pendingSelect.current = note.id
+      focusNewId.current = note.id
+      setScope('all')
+      setTag(undefined)
+      setQuery('')
+      await load()
+      setSelected(note.id)
+      setDraft(note)
+      setSaved(note)
+      setError(undefined)
+      setSaveError(undefined)
+      setConflict(undefined)
+      setPreview(false)
+      setDetailOpen(true)
+    } finally {
+      setCreating(false)
+    }
+  }, [call, creating, load, persist])
+
+  const duplicate = useCallback(async () => {
+    /* v8 ignore next -- the button is rendered only beside an open live draft */
+    if (draft === undefined) return
+    // Duplicating copies what the human sees: persist the pending draft first so
+    // an unsaved body is not silently dropped by the new selection.
     if (!(await persist())) return
-    const outcome = await call('create', { body: tRef.current('view.newBody'), tags: [] })
-    const note = outcomeValue<Note>(outcome)
-    if (note === undefined) { setError(outcomeMessage(outcome) ?? tRef.current('view.saveFailed')); return }
-    newNoteIdRef.current = note.id
-    focusNewRef.current = true
-    setScope('all')
-    setTag(undefined)
-    setQuery('')
-    await load()
-    setSelected(note.id)
-    setDraft(note)
-    setSaved(note)
+    const outcome = await call('duplicate', { id: draft.id })
+    const copy = outcomeValue<NoteSummary>(outcome)
+    if (copy === undefined) { setError(outcomeMessage(outcome) ?? tRef.current('view.duplicateFailed')); return }
     setError(undefined)
-    setSaveError(undefined)
     setConflict(undefined)
-    setPreview(false)
+    // The copy is a brand-new note: open it in source mode, like `create` does.
+    newNoteIdRef.current = copy.id
+    pendingSelect.current = copy.id
+    await load()
+    setSelected(copy.id)
     setDetailOpen(true)
-  }, [call, load, persist])
+  }, [call, draft, load, persist, setDetailOpen, setSelected])
 
   const remove = useCallback(async () => {
     /* v8 ignore next -- delete is rendered only beside an open draft */
@@ -585,6 +702,8 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
     setDeleteBusy(false)
     setDeleteOpen(false)
     if (outcome.status !== 'success') { setError(outcomeMessage(outcome) ?? tRef.current('view.saveFailed')); return }
+    pendingSelect.current = undefined
+    focusNewId.current = undefined
     setSelected(undefined)
     setDraft(undefined)
     setSaved(undefined)
@@ -606,10 +725,35 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
     setConflict(undefined)
     setScope('all')
     setTag(undefined)
+    pendingSelect.current = note.id
     await load()
     setSelected(note.id)
     setDetailOpen(true)
   }, [call, draft, load])
+
+  const purgeTrash = useCallback(async () => {
+    /* v8 ignore next -- the action renders only in a non-empty trash scope */
+    if (counts.trash === 0) return
+    const confirmed = await confirmPurge({
+      title: t('view.purgeTrashTitle'),
+      body: t('view.purgeTrashBody', { count: String(counts.trash) }),
+      confirmLabel: t('view.purgeTrashConfirm'),
+      cancelLabel: t('view.cancel'),
+      danger: true,
+    })
+    if (!confirmed) return
+    const outcome = await call('purgeTrash', {})
+    const value = outcomeValue<{ removed: number }>(outcome)
+    if (value === undefined) { setError(outcomeMessage(outcome) ?? tRef.current('view.saveFailed')); return }
+    pendingSelect.current = undefined
+    focusNewId.current = undefined
+    setSelected(undefined)
+    setDraft(undefined)
+    setSaved(undefined)
+    setDetailOpen(false)
+    await load()
+    notify({ text: t('view.purgeTrashDone', { count: String(value.removed) }), anchor: { 'data-notes-notice': '' } })
+  }, [call, confirmPurge, counts.trash, load, t])
 
   const exportAll = useCallback(async () => {
     const outcome = await call('exportNotes', {})
@@ -617,7 +761,8 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
     if (value === undefined) { setError(outcomeMessage(outcome) ?? tRef.current('view.saveFailed')); return }
     setError(undefined)
     const warnings = value.warnings ?? []
-    setNotice(warnings.length === 0 ? undefined : tRef.current('view.exportWarnings', { count: warnings.length }))
+    if (warnings.length === 0) dismiss()
+    else notify({ text: tRef.current('view.exportWarnings', { count: warnings.length }), anchor: { 'data-notes-notice': '' } })
     const url = URL.createObjectURL(new Blob([value.json], { type: 'application/json' }))
     const anchor = document.createElement('a')
     anchor.href = url
@@ -632,11 +777,11 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
     const value = outcomeValue<{ imported: number; attachments?: { written: number; missing: number } }>(outcome)
     if (value === undefined) { setError(outcomeMessage(outcome) ?? tRef.current('view.saveFailed')); return }
     setError(undefined)
-    setNotice(tRef.current('view.importSummary', {
+    notify({ text: tRef.current('view.importSummary', {
       imported: value.imported,
       written: value.attachments?.written ?? 0,
       missing: value.attachments?.missing ?? 0,
-    }))
+    }), anchor: { 'data-notes-notice': '' } })
     await load()
   }, [call, load])
 
@@ -651,7 +796,7 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
   const uploadAttachment = useCallback(async (noteId: string, file: File) => {
     setAttachmentBusy(true)
     setAttachmentError(undefined)
-    setNotice(undefined)
+    dismiss()
     try {
       const dataBase64 = bytesToBase64(new Uint8Array(await file.arrayBuffer()))
       const outcome = await call('uploadAttachment', { noteId, name: file.name, type: file.type, dataBase64 })
@@ -668,7 +813,7 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
 
   const downloadAttachment = useCallback(async (noteId: string, attachment: AttachmentMeta) => {
     setAttachmentError(undefined)
-    setNotice(undefined)
+    dismiss()
     const outcome = await call('downloadAttachment', { noteId, attachmentId: attachment.id })
     const value = outcomeValue<AttachmentMeta & { missing: boolean; dataBase64?: string }>(outcome)
     if (value === undefined) { setAttachmentError(outcomeMessage(outcome) ?? tRef.current('view.attachmentFailed')); return }
@@ -697,7 +842,7 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
     if (!confirmed) return
     setAttachmentBusy(true)
     setAttachmentError(undefined)
-    setNotice(undefined)
+    dismiss()
     const outcome = await call('deleteAttachment', { noteId, attachmentId: attachment.id })
     setAttachmentBusy(false)
     const value = outcomeValue<{ note: Note }>(outcome)
@@ -717,7 +862,7 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
           : saved !== undefined
             ? 'saved'
             : 'idle'
-  const saveLabel = saveState === 'idle' ? '' : t(SAVE_LABELS[saveState])
+  const saveLabel = creating ? t('view.creating') : saveState === 'idle' ? '' : t(SAVE_LABELS[saveState])
   const listTitle = query.trim() !== ''
     ? t('view.searchResults')
     : tag !== undefined
@@ -762,12 +907,14 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
             />
             <button type="button" className={css.toolButton} onClick={() => { importRef.current?.click() }} disabled={running} data-notes-import>{t('view.import')}</button>
             <button type="button" className={`${css.toolButton} ${css.hideNarrow}`} onClick={() => { void exportAll() }} disabled={running} data-notes-export>{t('view.export')}</button>
-            <button type="button" className={`${css.toolButton} ${css.primary}`} onClick={() => { void create() }} disabled={running} data-notes-new>{t('view.newNote')}</button>
+            {scope === 'trash' && counts.trash > 0
+              ? <button type="button" className={`${css.toolButton} ${css.dangerText}`} onClick={() => { void purgeTrash() }} disabled={running} data-notes-purge>{t('view.purgeTrash')}</button>
+              : null}
+            <button type="button" className={`${css.toolButton} ${css.primary}`} onClick={() => { void create() }} disabled={running || creating} data-notes-new>{t('view.newNote')}</button>
           </>
         )}
       />
       {error === undefined ? null : <div className={css.notice} role="alert" data-notes-error>{error}</div>}
-      {notice === undefined ? null : <div className={css.notice} role="status" data-notes-notice>{notice}</div>}
       <div className={css.workspace}>
         <aside className={css.rail} data-notes-rail>
           <div className={css.railLabel}>{t('view.tagsLabel')}</div>
@@ -795,9 +942,25 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
               <h2 className={css.listTitle} data-notes-list-title>{listTitle}</h2>
               <span className={css.listSub} data-notes-list-count>{readFailure === undefined ? t('view.listSummary', { count: visible.length }) : t('view.notReadSummary')}</span>
             </div>
+            {tagCounts.length === 0 ? null : (
+              <div className={css.tagFilter} data-notes-tag-filter>
+                <select
+                  className={css.tagSelect}
+                  value={tag ?? ''}
+                  aria-label={t('view.tagsLabel')}
+                  onChange={(event) => { filterByTag(event.target.value === '' ? undefined : event.target.value) }}
+                  data-notes-tag-select
+                >
+                  <option value="">{t('view.allTags')}</option>
+                  {tagCounts.map(item => (
+                    <option key={item.name} value={item.name}>{`#${item.name} (${String(item.count)})`}</option>
+                  ))}
+                </select>
+              </div>
+            )}
           </header>
           {loadError !== undefined && loaded ? <div className={css.inlineError} data-notes-load-error>{loadError}</div> : null}
-          <div className={css.noteList}>
+          <div className={css.noteList} ref={noteListRef}>
             {readFailure !== undefined
               ? (readFailure.kind === 'not-approved' || readFailure.kind === 'undeclared')
                 ? (
@@ -829,32 +992,41 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
                   )
                   : visible.length === 0
                     ? <EmptyState title={copy.title} body={copy.hint} data-notes-empty={emptyKind} />
-                    : visible.map(note => (
-                    <button
-                      key={note.id}
-                      type="button"
-                      className={`${css.noteRow} ${note.id === selected ? css.noteActive : ''}`}
-                      onClick={() => { selectNote(note.id) }}
-                      data-notes-note={note.id}
-                      data-notes-pinned={note.pinned ? 'true' : 'false'}
-                      data-notes-deleted={note.deletedAt !== undefined ? 'true' : 'false'}
-                    >
-                      <span className={css.rowTop}>
-                        <span className={css.rowTitle}>{displayTitle(note.title, t('view.untitled'))}</span>
-                        {note.pinned ? <span className={css.pinBadge}>{t('view.pinnedBadge')}</span> : null}
-                      </span>
-                      <span className={css.rowMeta}>
-                        {note.tags.slice(0, 3).map(value => <span key={value} className={css.tag}>{value}</span>)}
-                        {note.deletedAt !== undefined ? <span className={css.trashBadge}>{t('view.trash')}</span> : null}
-                        <span className={css.rowTime} data-notes-time>{formatNoteTime(note.updatedAt, t)}</span>
-                      </span>
-                    </button>
-                  ))}
+                    : virtualizeNotes
+                      ? (
+                        <div style={{ height: noteVirtualizer.getTotalSize(), position: 'relative' }} data-notes-virtual>
+                          {noteVirtualizer.getVirtualItems().length > 0
+                            ? noteVirtualizer.getVirtualItems().map((item) => {
+                              const note = visible[item.index]
+                              if (note === undefined) return null
+                              return (
+                                <div key={note.id} style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${item.start}px)` }}>
+                                  <NoteRow note={note} selected={note.id === selected} t={t} onSelect={(id) => { void selectNote(id) }} />
+                                </div>
+                              )
+                            })
+                            : visible.slice(0, 20).map((note, index) => (
+                              <div key={note.id} style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${String(index * 72)}px)` }}>
+                                <NoteRow note={note} selected={note.id === selected} t={t} onSelect={(id) => { void selectNote(id) }} />
+                              </div>
+                            ))}
+                        </div>
+                      )
+                      : visible.map(note => <NoteRow key={note.id} note={note} selected={note.id === selected} t={t} onSelect={(id) => { void selectNote(id) }} />)}
           </div>
         </section>
         <section className={css.editor} data-notes-editor data-notes-note-id={draft?.id} data-notes-mode={preview ? 'preview' : 'source'}>
           {draft === undefined
-            ? <EmptyState title={t('view.select')} body={t('view.selectHint')} data-notes-select />
+            ? (
+              <div className={css.editorEmpty}>
+                <div className={css.editorEmptyHead}>
+                  <button type="button" className={css.back} onClick={() => { setDetailOpen(false) }} aria-label={t('view.backToList')} data-notes-back>←</button>
+                </div>
+                <div className={css.editorEmptyBody}>
+                  <EmptyState title={t('view.select')} body={t('view.selectHint')} data-notes-select />
+                </div>
+              </div>
+            )
             : (
               <>
                 <header className={css.editorHead}>
@@ -878,7 +1050,7 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
                     {deleted
                       ? null
                       : <button type="button" className={css.iconButton} onClick={() => { void summarize() }} disabled={running || dirty || summarizing} data-notes-summarize>{summarizing ? t('view.summarizing') : t('view.summarize')}</button>}
-                    <button type="button" className={css.iconButton} onClick={() => { newNoteIdRef.current = undefined; setPreview(value => !value) }} data-notes-toggle-mode>{preview ? t('view.edit') : t('view.preview')}</button>
+                    <button type="button" className={css.iconButton} onClick={() => { newNoteIdRef.current = undefined; focusNewId.current = undefined; setPreview(value => !value) }} data-notes-toggle-mode>{preview ? t('view.edit') : t('view.preview')}</button>
                     {deleted
                       ? null
                       : (
@@ -895,8 +1067,11 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
                         </button>
                       )}
                     {deleted
+                      ? null
+                      : <button type="button" className={css.iconButton} onClick={() => { void duplicate() }} disabled={running} data-notes-duplicate>{t('view.duplicate')}</button>}
+                    {deleted
                       ? <button type="button" className={css.iconButton} onClick={() => { void restore() }} disabled={running} data-notes-restore>{t('view.restore')}</button>
-                      : <button type="button" className={`${css.iconButton} ${css.dangerText}`} onClick={() => { setDeleteOpen(true) }} disabled={running} data-notes-delete>{t('view.delete')}</button>}
+                      : <button type="button" className={css.iconButton} onClick={() => { setDeleteOpen(true) }} disabled={running} data-notes-delete>{t('view.moveToTrash')}</button>}
                   </div>
                 </header>
                 {conflict === undefined
@@ -965,6 +1140,7 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
                         data-notes-source
                         spellCheck={false}
                         disabled={deleted}
+                        readOnly={creating}
                       />
                     )}
                 </div>
@@ -1113,19 +1289,20 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
       <Modal
         open={deleteOpen}
         onClose={() => { if (!deleteBusy) setDeleteOpen(false) }}
-        title={t('view.deleteTitle')}
-        tone="warning"
+        title={t('view.moveToTrashTitle')}
         closeLabel={t('view.cancel')}
         footer={(
           <>
             <Button size="sm" variant="ghost" disabled={deleteBusy} onClick={() => { setDeleteOpen(false) }}>{t('view.cancel')}</Button>
-            <Button size="sm" variant="primary" disabled={deleteBusy} onClick={() => { void remove() }} data-notes-delete-confirm>{t('view.delete')}</Button>
+            <Button size="sm" variant="primary" disabled={deleteBusy} onClick={() => { void remove() }} data-notes-delete-confirm>{t('view.moveToTrash')}</Button>
           </>
         )}
       >
-        <p>{t('view.confirmDelete')}</p>
+        <p>{t('view.moveToTrashBody')}</p>
       </Modal>
+      <NoticeLayer items={notice === undefined ? [] : [notice]} label={t('view.notices')} />
       {confirmDialog}
+      {purgeDialog}
       {attachmentConfirmDialog}
       <input
         ref={importRef}

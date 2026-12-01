@@ -22,7 +22,7 @@ deployment:
 
 # 平台版本：本仓只跟 npm 已发布的 DSH 版本；没有 platform checkout 执行线。
 platform:
-  declaredLine: 0.2.3-alpha.2
+  declaredLine: 0.2.3-alpha.3
   note: 运行与构建都来自 npm 已发布线（node scripts/deps.mjs 安装），CI 与本地同一条线。
 
 # 服务集合：bundle patch 的机制行（id → 包名，逐行对照
@@ -104,9 +104,6 @@ homeFiles:
   - path: dshHomePath('application-harness/app-data.sqlite')
     owner: '@matrix1001/dsh-application-harness-store'
     declaredBy: bundle patch row app-store (config.dbPath)
-  - path: dshHomePath('application-harness/app-conversation.json')
-    owner: '@matrix1001/dsh-application-harness-host-bridge'
-    declaredBy: bundle patch row app-bridge (config.conversationPath)
   - path: dshHomePath('application-harness/grants.json')
     owner: '@matrix1001/dsh-application-harness-host-bridge'
     declaredBy: bundle patch row app-bridge (config.grantsPath)
@@ -125,9 +122,6 @@ homeFiles:
   - path: dshHomePath('application-harness/model-limits.json')
     owner: '@matrix1001/dsh-application-harness-host-bridge'
     declaredBy: bundle patch row app-bridge (config.modelLimitsPath)
-  - path: dshHomePath('application-harness/development.json')
-    owner: '@matrix1001/dsh-application-harness-host-bridge'
-    declaredBy: bundle patch row app-bridge (config.developmentPath)
   - path: dshHomePath('application-harness/onboarding.json')
     owner: '@matrix1001/dsh-application-harness-host-bridge'
     declaredBy: bundle patch row app-bridge (config.onboardingPath)
@@ -140,6 +134,9 @@ homeFiles:
   - path: dshHomePath('application-harness/delegations.json')
     owner: '@matrix1001/dsh-application-harness-host-bridge'
     declaredBy: bundle patch row app-bridge (config.delegationsPath)
+  - path: dshHomePath('application-harness/settings.json')
+    owner: '@matrix1001/dsh-application-harness-host-bridge'
+    declaredBy: bundle patch row app-bridge (config.settingsPath)
 
   # 笔记附件字节：应用自管的目录（不是单文件），位于同一 harness home 下。笔记文档只存
   # 附件元数据，所以平台整库备份不含这些字节；附件的备份路径是笔记自己的 JSON 导出/导入

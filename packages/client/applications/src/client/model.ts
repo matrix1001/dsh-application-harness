@@ -7,7 +7,7 @@
  * @module @matrix1001/dsh-application-harness-client-applications/client/model
  */
 
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {
   AppInfo, AppStatus, Caller, CapabilityGrant, HistoryRecord, PendingConfirmation,
 } from '@matrix1001/dsh-application-harness-host-bridge/client'
@@ -84,6 +84,25 @@ export function onboardingPending(app: AppInfo | undefined, state: ApplicationsS
  * @param statuses - the Session-status snapshot keyed by Session id.
  * @returns true when one of those Sessions has a pending interaction.
  */
+/**
+ * The first Session that needs an answer and is not the one already on screen.
+ * The dock shows that Session's own card, so surfacing it again in the status
+ * control would duplicate the question; every other pending Session (app-area
+ * or development) still needs a way in while the dock is open.
+ * @param targets - app-area and development Sessions the dock knows.
+ * @param statuses - the Session-status snapshot keyed by Session id.
+ * @param displayedId - the Session the dock currently shows, when it is open.
+ * @returns the Session id to surface, or undefined when none waits unseen.
+ */
+export function firstUnseenPendingSession(
+  targets: readonly { readonly sessionId: string }[],
+  statuses: ReadonlyMap<string, { readonly pendingInteraction?: unknown }>,
+  displayedId?: string,
+): string | undefined {
+  return targets.find(target => target.sessionId !== displayedId
+    && statuses.get(target.sessionId)?.pendingInteraction !== undefined)?.sessionId
+}
+
 export function dockNeedsAnswer(
   targets: readonly { readonly sessionId: string }[],
   statuses: ReadonlyMap<string, { readonly pendingInteraction?: unknown }>,

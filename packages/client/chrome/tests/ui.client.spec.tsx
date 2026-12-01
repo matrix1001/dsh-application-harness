@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createRef } from 'react'
 import type { ComponentType } from 'react'
 import {
-  Button, FenceCodeBlock, Menu, MenuItemButton, Modal, Switch, Tooltip,
+  Button, FenceCodeBlock, Menu, MenuItemButton, Modal, Switch, TabBar, Tooltip,
   IconBranchOutlineRegular, IconChevronDownOutlineRegular, IconCheckOutlineRegular,
 } from '../src/index.tsx'
 import * as icons from '../src/ui/icons.tsx'
@@ -127,6 +127,27 @@ describe('Menu', () => {
     expect(document.body.querySelector('[role="menu"]')).not.toBeNull()
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(onClose).toHaveBeenCalled()
+  })
+  it('returns focus to the element that was focused when it opened', () => {
+    const trigger = document.createElement('button')
+    document.body.appendChild(trigger)
+    trigger.focus()
+    const view = render(<Menu open anchor={<button>open</button>} onClose={() => {}} items={[{ id: 'a', label: 'A' }]} />)
+    view.rerender(<Menu open={false} anchor={<button>open</button>} onClose={() => {}} items={[{ id: 'a', label: 'A' }]} />)
+    expect(document.activeElement).toBe(trigger)
+    trigger.remove()
+  })
+})
+
+describe('TabBar', () => {
+  it('links each tab to its tabpanel when the page declares one', () => {
+    const { container } = render(<TabBar
+      tabs={[{ id: 'one', label: 'One', panelId: 'panel-one' }, { id: 'two', label: 'Two' }]}
+      active="one"
+      onSelect={() => {}}
+    />)
+    expect(container.querySelector('[data-nothing]')).toBeNull()
+    expect(container.querySelector('[role="tab"]')?.getAttribute('aria-controls')).toBe('panel-one')
   })
 })
 

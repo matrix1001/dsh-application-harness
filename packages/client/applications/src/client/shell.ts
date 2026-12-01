@@ -17,7 +17,7 @@
  */
 
 import type { TypertRemoteNamespaceMap, RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
-import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
+import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {
   AppDataExport, AppDataImportPreview, AppDataImportResult, AppDataInfo, AppDataPruneResult, AppInfo, CallOutcome, Caller, CapabilityGrant, ConfirmationDecision, DelegationInfo, HistoryRecord, JsonValue,
   AppDataRestorePreview, AppDataRestoreResult, ModelCatalog, ModelLimits, ModelUsageSummary, ObjectRef, ObjectResolutionResult, OnboardingState, PageCommand, OperationPolicy, OperationPolicyEntry, PendingConfirmation, ProgressNotice, TaskSnapshot, WatchEvent,
@@ -213,7 +213,7 @@ function refusalOf(outcome: CallOutcome): RefusalCode | undefined {
   // door raises `AppError`s); accept the bare code too so an older host or a
   // fixture at the same seam still classifies. Strip the known prefixes once
   // instead of matching each spelling in every caller.
-  const actual = outcome.error?.code
+  const actual = outcome.error.code
   const code = actual?.startsWith('app.') === true
     ? actual.slice('app.'.length)
     : actual?.startsWith('platform.') === true
@@ -378,6 +378,11 @@ export class ApplicationsShell {
     return await this.remoteValue(() => this.remote.dataExport(appId))
   }
 
+  /** Rebuild the unified SQLite file and answer its new size. */
+  async dataCompact(): Promise<{ byteSize?: number }> {
+    return await this.remoteValue(() => this.remote.dataCompact())
+  }
+
   /** Validate one application JSON import in memory. */
   async previewDataImport(appId: string, json: string): Promise<AppDataImportPreview> {
     return await this.remoteValue(() => this.remote.dataImportPreview(appId, json))
@@ -507,7 +512,7 @@ export class ApplicationsShell {
    *   (a broken carrier, an unmounted method) or when the confirming `list()`
    *   itself failed.
    */
-  async call(appId: string, op: string, args: JsonValue, requestId?: string, sourceAppId?: string): Promise<CallOutcome> {
+  async call(appId: string, op: string, args: JsonValue, requestId?: string, sourceAppId?: string, pageId?: string): Promise<CallOutcome> {
     const callId = requestId ?? `applications-${crypto.randomUUID()}`
     try {
       if (sourceAppId !== undefined && sourceAppId !== appId) {
@@ -521,7 +526,7 @@ export class ApplicationsShell {
         return this.refuse(callId, code, appId, `is not available (status: ${status})`)
       }
       this.begin(callId, appId, op)
-      const result = await this.remote.call(appId, op, args, callId)
+      const result = await this.remote.call(appId, op, args, callId, pageId)
       if (!result.ok) throw result.error
       this.settle(appId, result.value)
       this.noteRefusal(appId, op, result.value)

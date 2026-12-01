@@ -43,6 +43,7 @@ import {
   clampText,
   DEFAULT_PAGE_LIMIT,
   effectiveInterval,
+  effectiveNeedRead,
   entryBytes,
   entryTime,
   groupEntries,
@@ -109,6 +110,7 @@ export interface InboxAppOptions {
 export interface ListEntriesArgs {
   view?: string
   unread?: boolean
+  needRead?: boolean
   newOnly?: boolean
   sourceId?: string
   kind?: string
@@ -128,6 +130,9 @@ export interface MarkSourceReadArgs { sourceId: string; read: boolean }
 /** The arguments of `markRead`/`markSeen`. */
 export interface MarkArgs { ids: string[] }
 
+/** The arguments of `setNeedRead`: `null` clears the entry override. */
+export interface SetNeedReadArgs { id: string; needRead: boolean | null }
+
 /** The arguments of `favorite`. */
 export interface FavoriteArgs { id: string; favorite: boolean }
 
@@ -146,6 +151,7 @@ export interface AddSourceArgs {
   url?: string
   name?: string
   repo?: string
+  needRead?: boolean
   intervalMs?: number
 }
 
@@ -153,6 +159,7 @@ export interface AddSourceArgs {
 export interface SourcePatch {
   name?: string
   enabled?: boolean
+  needRead?: boolean
   intervalMs?: number
   url?: string
   repo?: string
@@ -238,6 +245,9 @@ export function buildSource(kind: SourceKind, args: AddSourceArgs, now: number):
     id: newSourceId(),
     kind,
     enabled: true,
+    // A new subscription is something the user asked to read; "browse only"
+    // is an explicit opt-out at the source or entry level.
+    needRead: args.needRead !== false,
     removed: false,
     failures: 0,
     createdAt: now,
@@ -280,6 +290,7 @@ export function applySourcePatch(sources: readonly Source[], current: Source, pa
     next.enabled = patch.enabled
     if (patch.enabled) delete next.backoffUntil
   }
+  if (patch.needRead !== undefined) next.needRead = patch.needRead
   if (patch.intervalMs !== undefined) next.intervalMs = normalizeInterval(patch.intervalMs, current.intervalMs)
   if (patch.repo !== undefined || patch.url !== undefined) {
     if (current.kind === 'github') {
@@ -373,12 +384,16 @@ export class InboxApp {
     await this.repository.ensureLoaded()
     const includeRemoved = args.includeRemoved === true
     const document = this.repository.read(value => value)
-    const counts = new Map<string, { total: number; unread: number; latestAt?: number }>()
+    const sourceById = new Map(document.sources.map(source => [source.id, source]))
+    const counts = new Map<string, { total: number; unread: number; needRead: number; latestAt?: number }>()
     for (const entry of document.entries) {
       if (entry.sourceId === undefined) continue
-      const current = counts.get(entry.sourceId) ?? { total: 0, unread: 0 }
+      const current = counts.get(entry.sourceId) ?? { total: 0, unread: 0, needRead: 0 }
       current.total += 1
-      if (entry.readAt === undefined) current.unread += 1
+      if (entry.readAt === undefined) {
+        current.unread += 1
+        if (effectiveNeedRead(entry, sourceById)) current.needRead += 1
+      }
       const at = entryTime(entry)
       if (current.latestAt === undefined || at > current.latestAt) current.latestAt = at
       counts.set(entry.sourceId, current)
@@ -390,6 +405,7 @@ export class InboxApp {
           ...source,
           entryCount: counted?.total ?? 0,
           unreadCount: counted?.unread ?? 0,
+          needReadCount: counted?.needRead ?? 0,
           ...(counted?.latestAt === undefined ? {} : { latestAt: counted.latestAt }),
         }
       })
@@ -413,6 +429,7 @@ export class InboxApp {
     return {
       view,
       ...(args.unread === true ? { unread: true } : {}),
+      ...(args.needRead === true ? { needRead: true } : {}),
       ...(args.newOnly === true ? { newOnly: true } : {}),
       ...(args.sourceId === undefined ? {} : { sourceId: args.sourceId }),
       ...(kind === undefined ? {} : { kind }),
@@ -436,7 +453,11 @@ export class InboxApp {
 
   /** One entry with its full body. */
   async getEntry(args: { id: string }): Promise<Entry> {
-    return this.entryOf(args.id)
+    const entry = this.entryOf(args.id)
+    const sources = this.repository.read(document => new Map(document.sources.map(source => [source.id, source])))
+    // The list summary exposes the effective flag; the full entry must agree,
+    // otherwise the page has to re-derive it from a source it may not have read.
+    return { ...entry, needRead: effectiveNeedRead(entry, sources) }
   }
 
   /** Mark entries read or unread; marking read also clears the "new" flag. */
@@ -474,6 +495,27 @@ export class InboxApp {
       return { document: { ...document, entries }, result: count }
     })
     return { changed }
+  }
+
+  /** Set or clear one entry's need-read override (null follows the source). */
+  async setNeedRead(args: SetNeedReadArgs): Promise<{ id: string; needRead: boolean | null }> {
+    if (args.needRead !== null && typeof args.needRead !== 'boolean') {
+      throw new AppError('invalid-args', 'needRead must be true, false or null')
+    }
+    return await this.repository.mutate((document) => {
+      const index = document.entries.findIndex(entry => entry.id === args.id)
+      if (index < 0) throw new AppError('not-found', `inbox: no entry ${args.id}`)
+      const current = document.entries[index]!
+      const next: Entry = { ...current }
+      if (args.needRead === null) delete next.needReadOverride
+      else next.needReadOverride = args.needRead
+      const entries = [...document.entries]
+      entries[index] = next
+      return {
+        document: { ...document, entries },
+        result: { id: args.id, needRead: args.needRead },
+      }
+    })
   }
 
   /** Mark every entry of one source read or unread (the group-level action). */
@@ -702,6 +744,7 @@ export class InboxApp {
           name: candidate.name,
           url: candidate.url,
           enabled: true,
+          needRead: true,
           intervalMs: 0,
           config: {},
           removed: false,
@@ -1027,6 +1070,7 @@ export function inboxDeclaration(app: InboxApp): AppDeclaration {
       listEntries: read('List inbox or saved entries (summaries only)', {
         view: str('inbox or saved'),
         unread: bool('Only unread entries'),
+        needRead: bool('Only entries that need reading'),
         newOnly: bool('Only unseen ("new") entries'),
         sourceId: str('Filter by source id'),
         kind: str('Filter by entry kind: github, rss or manual'),
@@ -1037,6 +1081,7 @@ export function inboxDeclaration(app: InboxApp): AppDeclaration {
       listGroups: read('List inbox entries grouped by source, newest few per group', {
         view: str('inbox or saved'),
         unread: bool('Only unread entries'),
+        needRead: bool('Only entries that need reading'),
         newOnly: bool('Only unseen ("new") entries'),
         sourceId: str('Filter by source id'),
         kind: str('Filter by entry kind: github, rss or manual'),
@@ -1047,6 +1092,10 @@ export function inboxDeclaration(app: InboxApp): AppDeclaration {
       markRead: write('Mark entries read or unread', { ids: strList('Entry ids'), read: bool('True to mark read, false to mark unread') }, 'open', (args: MarkArgs & { read: boolean }) => app.markRead(args)) as never,
       markSourceRead: write('Mark every entry of one source read or unread', { sourceId: str('Source id', true), read: bool('True to mark read, false to mark unread') }, 'confirm', (args: MarkSourceReadArgs) => app.markSourceRead(args), 'closed') as never,
       markSeen: write('Clear the new flag on entries', { ids: strList('Entry ids') }, 'open', (args: MarkArgs) => app.markSeen(args)) as never,
+      setNeedRead: write('Set or clear whether one entry needs reading (null follows its source)', {
+        id: str('Entry id', true),
+        needRead: { type: 'json' as const, description: 'true, false, or null to follow the source' },
+      }, 'confirm', (args: SetNeedReadArgs) => app.setNeedRead(args), 'closed') as never,
       favorite: write('Favorite or unfavorite one entry', { id: str('Entry id', true), favorite: bool('True to favorite') }, 'open', (args: FavoriteArgs) => app.favorite(args)) as never,
       saveToTask: write('Create the task one entry owns', { id: str('Entry id', true) }, 'confirm', (args: SaveToTaskArgs, ctx: OperationContext) => app.saveToTask(args, ctx)) as never,
       reconvertToTask: write('Create a new task after the stored task was deleted', { id: str('Entry id', true) }, 'closed', (args: SaveToTaskArgs, ctx: OperationContext) => app.reconvertToTask(args, ctx), 'closed') as never,
@@ -1060,6 +1109,7 @@ export function inboxDeclaration(app: InboxApp): AppDeclaration {
         url: str('Source URL (a repository URL for GitHub)'),
         name: str('Display name'),
         repo: str('GitHub owner/repo'),
+        needRead: bool('Whether its entries need reading (default true)'),
         intervalMs: int('Refresh interval in ms (0 = follow the settings)'),
       }, 'closed', (args: AddSourceArgs) => app.addSource(args), 'closed') as never,
       updateSource: write('Edit, enable or pause one source', {

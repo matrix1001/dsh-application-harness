@@ -144,7 +144,6 @@ function viewProps(
   return {
     call,
     cancel: vi.fn(),
-    claimProgress: vi.fn(() => () => undefined),
     onChanged: vi.fn(() => () => undefined),
     running: false,
     pageContext: { report: vi.fn(() => () => undefined) },
@@ -171,13 +170,14 @@ describe('the empty state and opening a repository', () => {
     expect(container.querySelector('[data-git-readonly]')!.textContent).toBe(zh['view.readonly'])
 
     fireEvent.click(container.querySelector('[data-git-recent-toggle]')!)
-    expect(container.querySelector('[role="menu"]')).toBeTruthy()
-    expect(container.querySelector('[data-git-recent-empty]')).toBeTruthy()
+    expect(document.querySelector('[role="menu"]')).toBeTruthy()
+    expect(document.querySelector('[data-git-recent-empty]')).toBeTruthy()
     fireEvent.click(container.querySelector('[data-git-recent-toggle]')!)
-    expect(container.querySelector('[role="menu"]')).toBeNull()
+    expect(document.querySelector('[role="menu"]')).toBeNull()
 
     await openRepository(container)
     expect(container.querySelector('[data-git-repo-name]')!.textContent).toBe('repo')
+    expect(container.querySelector('[data-git-repo-name]')!.tagName).toBe('H1')
     expect(container.querySelector('[data-git-branch]')!.textContent).toBe('main')
     expect(container.querySelector('[data-git-root]')!.textContent).toBe('/srv/repo')
     expect(container.querySelector('[data-git-upstream]')!.textContent).toContain('origin/main')
@@ -206,7 +206,7 @@ describe('the empty state and opening a repository', () => {
     const { call, calls } = makeCall()
     const { container } = render(<GitBrowserView {...viewProps(call)} t={t} />)
     fireEvent.click(container.querySelector('[data-git-recent-toggle]')!)
-    const item = container.querySelector('[data-git-recent-item]')!
+    const item = document.querySelector('[data-git-recent-item]')!
     expect(item.textContent).toContain('/srv/repo')
     fireEvent.click(item)
     await waitFor(() => { expect(container.querySelector('[data-git-repo]')).toBeTruthy() })
@@ -410,12 +410,13 @@ describe('the failure states', () => {
     }
   })
 
-  it('shows a cancelled, a rejected and a malformed status read', async () => {
-    const cancelled = makeCall({ status: () => ({ callId: 'call', status: 'cancelled' }) })
+  it('ignores a cancelled status read and reports a rejected or malformed one', async () => {
+    const cancelled = makeCall({ status: () => ({ callId: 'call', status: 'cancelled', error: { code: 'platform.cancelled', message: 'cancelled' } }) })
     const first = render(<GitBrowserView {...viewProps(cancelled.call)} t={t} />)
     fireEvent.change(first.container.querySelector('[data-git-path-input]') as HTMLInputElement, { target: { value: '/srv/repo' } })
     fireEvent.submit(first.container.querySelector('[data-git-open-form]') as HTMLFormElement)
-    await waitFor(() => { expect(first.container.querySelector('[data-git-error-detail]')!.textContent).toContain(zh['view.cancelled']) })
+    await waitFor(() => { expect(first.container.querySelector('[data-git-empty]')).toBeTruthy() })
+    expect(first.container.querySelector('[data-git-error]')).toBeNull()
     first.unmount()
 
     const rejected = makeCall({ status: () => Promise.reject(new Error('carrier broke')) })
@@ -554,10 +555,11 @@ describe('degraded and narrow layouts', () => {
     expect(container.querySelector('[data-git-back]')).toBeNull()
   })
 
-  it('takes the narrow breakpoint from the page container, not the viewport', () => {
+  it('takes the narrow breakpoint from the shell column, not the viewport', () => {
     const stylesheet = readFileSync(join(process.cwd(), 'apps/git-browser/view/src/client/GitBrowserView.module.css'), 'utf8')
-    // The page root is a real query container, and every narrow rule asks it.
-    expect(stylesheet).toMatch(/\.view \{[^}]*container-type:\s*inline-size/u)
+    // The shell's content column is the query container; the page must not build
+    // one (containment would re-anchor the page's fixed overlays).
+    expect(stylesheet).not.toMatch(/container-type\s*:/u)
     expect(stylesheet).toContain('@container (max-width: 720px)')
     expect(stylesheet).not.toContain('@media (max-width: 720px)')
     expect(stylesheet).toMatch(/\.mainDetail \.listPane\s*\{\s*display:\s*none/u)
@@ -618,7 +620,7 @@ describe('the registered page', () => {
     expect(view.container.querySelector('[data-git-open-form]')).toBeTruthy()
     fireEvent.click(view.container.querySelector('[data-git-recent-toggle]')!)
     fireEvent.keyDown(document, { key: 'Escape' })
-    await waitFor(() => { expect(view.container.querySelector('[role="menu"]')).toBeNull() })
+    await waitFor(() => { expect(document.querySelector('[role="menu"]')).toBeNull() })
     fireEvent.click(view.container.querySelector('[data-git-tabs] [data-git-tab="history"]')!)
     await waitFor(() => { expect(view.container.querySelector('[data-git-load-more]')).toBeTruthy() })
     fireEvent.click(view.container.querySelector('[data-git-load-more]')!)
@@ -741,5 +743,151 @@ describe('restoring the workbench and permission copy', () => {
     expect(openManagement).toHaveBeenCalledWith('permissions')
     // The raw host message stays available for diagnosis.
     expect(error.querySelector('details')?.textContent).toContain('process capability was not approved')
+  })
+
+  it('filters the working tree and shows the rename source', async () => {
+    const files = [...STATUS.files, { path: 'renamed-new.txt', oldPath: 'renamed-old.txt', status: 'R', staged: true }]
+    const { call } = makeCall({ status: () => ok({ ...STATUS, files }) })
+    const { container } = render(<GitBrowserView {...viewProps(call)} t={t} />)
+    await openRepository(container)
+    const renamed = container.querySelector('[data-git-file-path="renamed-new.txt"]') as HTMLElement
+    expect(renamed.textContent).toContain('renamed-old.txt')
+    const filter = container.querySelector('[data-git-file-filter]') as HTMLInputElement
+    fireEvent.change(filter, { target: { value: 'renamed' } })
+    expect(container.querySelectorAll('[data-git-file]')).toHaveLength(1)
+    fireEvent.change(filter, { target: { value: 'nothing-here' } })
+    expect(container.querySelector('[data-git-worktree-filter-empty]')).toBeTruthy()
+  })
+
+  it('keeps the history rows usable while a diff read is pending', async () => {
+    let resolveDiff: ((outcome: CallOutcome) => void) | undefined
+    const { call } = makeCall({ diff: () => new Promise<CallOutcome>((resolve) => { resolveDiff = resolve }) })
+    const { container } = render(<GitBrowserView {...viewProps(call)} t={t} />)
+    await openRepository(container)
+    fireEvent.click(container.querySelector('[data-git-file-path="a.txt"]')!)
+    fireEvent.click(container.querySelector('[data-git-tabs] [data-git-tab="history"]')!)
+    await waitFor(() => { expect(container.querySelector('[data-git-commit]')).toBeTruthy() })
+    expect((container.querySelector('[data-git-commit]') as HTMLButtonElement).disabled).toBe(false)
+    expect((container.querySelector('[data-git-refresh]') as HTMLButtonElement).disabled).toBe(false)
+    resolveDiff?.(ok(DIFF))
+  })
+
+  it('ignores a slower diff answer after a newer selection', async () => {
+    const pending = new Map<string, (outcome: CallOutcome) => void>()
+    const { call } = makeCall({ diff: (args) => new Promise<CallOutcome>((resolve) => { pending.set(String(args.file), resolve) }) })
+    const { container } = render(<GitBrowserView {...viewProps(call)} t={t} />)
+    await openRepository(container)
+    fireEvent.click(container.querySelector('[data-git-file-path="a.txt"]')!)
+    fireEvent.click(container.querySelector('[data-git-file-path="b.txt"]')!)
+    await waitFor(() => { expect(pending.size).toBe(2) })
+    pending.get('b.txt')?.(ok({ ...DIFF, patch: `${PATCH}\n+b-only\n` }))
+    await waitFor(() => { expect(container.querySelector('[data-git-patch]')).toBeTruthy() })
+    expect((container.querySelector('[data-git-patch]') as HTMLElement).textContent).toContain('b-only')
+    pending.get('a.txt')?.(ok(DIFF))
+    await waitFor(() => { expect(container.querySelector('[data-git-diff-title]')?.textContent).toBe('b.txt') })
+    expect((container.querySelector('[data-git-patch]') as HTMLElement).textContent).toContain('b-only')
+  })
+
+  it('copies the full commit hash', async () => {
+    const writeText = vi.fn(async () => undefined)
+    vi.stubGlobal('navigator', { ...window.navigator, clipboard: { writeText } })
+    const { call } = makeCall()
+    const { container } = render(<GitBrowserView {...viewProps(call)} t={t} />)
+    await openRepository(container)
+    fireEvent.click(container.querySelector('[data-git-tabs] [data-git-tab="history"]')!)
+    await waitFor(() => { expect(container.querySelector('[data-git-commit]')).toBeTruthy() })
+    fireEvent.click(container.querySelector('[data-git-commit]')!)
+    await waitFor(() => { expect(container.querySelector('[data-git-show]')).toBeTruthy() })
+    fireEvent.click(container.querySelector('[data-git-copy-hash]')!)
+    await waitFor(() => { expect(writeText).toHaveBeenCalledWith(COMMIT_A.hash) })
+    await waitFor(() => { expect(document.querySelector('[data-git-notice]')?.textContent).toContain('已复制') })
+    vi.unstubAllGlobals()
+  })
+
+  it('reports a copy failure when the clipboard is unavailable', async () => {
+    vi.stubGlobal('navigator', { ...window.navigator, clipboard: undefined })
+    const { call } = makeCall()
+    const { container } = render(<GitBrowserView {...viewProps(call)} t={t} />)
+    await openRepository(container)
+    fireEvent.click(container.querySelector('[data-git-tabs] [data-git-tab="history"]')!)
+    await waitFor(() => { expect(container.querySelector('[data-git-commit]')).toBeTruthy() })
+    fireEvent.click(container.querySelector('[data-git-commit]')!)
+    await waitFor(() => { expect(container.querySelector('[data-git-show]')).toBeTruthy() })
+    fireEvent.click(container.querySelector('[data-git-copy-hash]')!)
+    await waitFor(() => { expect(document.querySelector('[data-git-notice]')?.textContent).toContain('复制失败') })
+    vi.unstubAllGlobals()
+  })
+
+  it('caps the working-tree rows and asks the human to filter', async () => {
+    const files = Array.from({ length: 401 }, (_, index) => ({ path: `file-${String(index)}.txt`, status: 'M', staged: false }))
+    const { call } = makeCall({ status: () => ok({ ...STATUS, files }) })
+    const { container } = render(<GitBrowserView {...viewProps(call)} t={t} />)
+    await openRepository(container)
+    expect(container.querySelectorAll('[data-git-file]')).toHaveLength(400)
+    expect(container.querySelector('[data-git-file-cap]')?.textContent).toContain('400')
+  })
+
+  it('cancels an in-flight repository read without a failure banner', async () => {
+    let resolveStatus: ((outcome: CallOutcome) => void) | undefined
+    const cancel = vi.fn()
+    const { call } = makeCall({ status: () => new Promise<CallOutcome>((resolve) => { resolveStatus = resolve }) })
+    const { container } = render(<GitBrowserView {...viewProps(call, undefined, { cancel })} t={t} />)
+    fireEvent.change(container.querySelector('[data-git-path-input]') as HTMLInputElement, { target: { value: '/srv/repo' } })
+    fireEvent.submit(container.querySelector('[data-git-open-form]') as HTMLFormElement)
+    await waitFor(() => { expect(container.querySelector('[data-git-cancel]')).toBeTruthy() })
+    fireEvent.click(container.querySelector('[data-git-cancel]')!)
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(typeof cancel.mock.calls[0]?.[0]).toBe('string')
+    resolveStatus?.({ callId: 'call', status: 'cancelled', error: { code: 'cancelled', message: 'cancelled' } })
+    await waitFor(() => { expect(container.querySelector('[data-git-empty]')).toBeTruthy() })
+    expect(container.querySelector('[data-git-error]')).toBeNull()
+  })
+
+  it('cancels a history read after the status arrived', async () => {
+    let resolveLog: ((outcome: CallOutcome) => void) | undefined
+    const cancel = vi.fn()
+    const { call } = makeCall({ log: () => new Promise<CallOutcome>((resolve) => { resolveLog = resolve }) })
+    const { container } = render(<GitBrowserView {...viewProps(call, undefined, { cancel })} t={t} />)
+    await openRepository(container)
+    await waitFor(() => { expect(container.querySelector('[data-git-cancel]')).toBeTruthy() })
+    fireEvent.click(container.querySelector('[data-git-cancel]')!)
+    expect(cancel).toHaveBeenCalledTimes(1)
+    resolveLog?.({ callId: 'call', status: 'cancelled', error: { code: 'platform.cancelled', message: 'cancelled' } })
+    await waitFor(() => { expect((container.querySelector('[data-git-refresh]') as HTMLButtonElement).textContent).toBe('刷新') })
+    expect(container.querySelector('[data-git-error]')).toBeNull()
+  })
+
+  it('cancels a history page read', async () => {
+    const many = Array.from({ length: 50 }, (_, index) => ({ ...COMMIT_A, hash: `${String(index).padStart(3, '0')}${'a'.repeat(37)}`, subject: `commit ${String(index)}` }))
+    let resolveLog: ((outcome: CallOutcome) => void) | undefined
+    const cancel = vi.fn()
+    const { call } = makeCall({
+      log: (args) => args.limit === 100 ? new Promise<CallOutcome>((resolve) => { resolveLog = resolve }) : ok({ commits: many }),
+    })
+    const { container } = render(<GitBrowserView {...viewProps(call, undefined, { cancel })} t={t} />)
+    await openRepository(container)
+    fireEvent.click(container.querySelector('[data-git-tabs] [data-git-tab="history"]')!)
+    await waitFor(() => { expect(container.querySelector('[data-git-load-more]')).toBeTruthy() })
+    fireEvent.click(container.querySelector('[data-git-load-more]')!)
+    await waitFor(() => { expect(container.querySelector('[data-git-cancel]')).toBeTruthy() })
+    fireEvent.click(container.querySelector('[data-git-cancel]')!)
+    resolveLog?.({ callId: 'call', status: 'cancelled', error: { code: 'platform.cancelled', message: 'cancelled' } })
+    await waitFor(() => { expect(container.querySelectorAll('[data-git-commit]')).toHaveLength(50) })
+    expect(container.querySelector('[data-git-log-error]')).toBeNull()
+  })
+
+  it('ignores cancelled file and commit detail reads', async () => {
+    const cancelled = { callId: 'call', status: 'cancelled' as const, error: { code: 'platform.cancelled', message: 'cancelled' } }
+    const { call } = makeCall({ diff: () => cancelled, show: () => cancelled })
+    const { container } = render(<GitBrowserView {...viewProps(call)} t={t} />)
+    await openRepository(container)
+    fireEvent.click(container.querySelector('[data-git-file-path="a.txt"]')!)
+    await waitFor(() => { expect(container.querySelector('[data-git-diff-title]')?.textContent).toBe('a.txt') })
+    expect(container.querySelector('[data-git-diff-error]')).toBeNull()
+    fireEvent.click(container.querySelector('[data-git-tabs] [data-git-tab="history"]')!)
+    await waitFor(() => { expect(container.querySelector('[data-git-commit]')).toBeTruthy() })
+    fireEvent.click(container.querySelector('[data-git-commit]')!)
+    await waitFor(() => { expect(container.querySelector('[data-git-show]')).toBeTruthy() })
+    expect(container.querySelector('[data-git-show-error]')).toBeNull()
   })
 })

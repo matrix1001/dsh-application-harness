@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { APPLICATIONS_TOOL, DELEGATION_REPORT_TOOL, DRAFTS_TOOL, PAGES_TOOL } from '../src/index.ts'
-import { demoApp, execution, host, runApplicationTool } from './harness.ts'
+import { demoApp, execution, host, runApplicationTool, StubAgents } from './harness.ts'
 
 describe('the unified application tool', () => {
   it('registers exactly one application tool', async () => {
@@ -91,7 +92,7 @@ describe('development sessions', () => {
     expect(await runApplicationTool(tools, 'dev', { action: 'call', appId: 'bound', op: 'echo', args: { text: 'dev' } }))
       .toMatchObject({ status: 'success', result: { text: 'dev' } })
     await expect(runApplicationTool(tools, 'dev', { action: 'call', appId: 'other', op: 'echo', args: {} }))
-      .rejects.toThrow(/@ scope/u)
+      .rejects.toThrow(/development session is bound to "bound"/u)
     setPage('dev', { appId: 'other', label: 'Other' })
     await expect(tools.get(PAGES_TOOL)!.execute({}, execution({ agent: { session: { id: 'dev' } } } as never)))
       .rejects.toThrow(/bound to another application/u)
@@ -240,6 +241,7 @@ describe('page open action', () => {
     mark('s-app')
     const opened: Array<{ sessionId: string; input: unknown }> = []
     const acted: Array<{ sessionId: string; input: unknown }> = []
+    const captured: string[] = []
     ctx.provide('appPages', {
       open: async (sessionId: string, input: unknown) => {
         opened.push({ sessionId, input })
@@ -248,6 +250,10 @@ describe('page open action', () => {
       act: async (sessionId: string, input: unknown) => {
         acted.push({ sessionId, input })
         return { callId: 'page-2', status: 'success', result: { accepted: true }, value: { accepted: true } }
+      },
+      screenshot: async (sessionId: string) => {
+        captured.push(sessionId)
+        return { image: { attachmentId: 'image-1', mediaType: 'image/webp', bytes: 12, width: 100, height: 50 }, pageId: 'p-1', view: 'list', width: 100, height: 50 }
       },
     } as never)
     const tool = tools.get(PAGES_TOOL)!
@@ -266,7 +272,13 @@ describe('page open action', () => {
     await expect(tool.execute({ action: 'act', pageId: 'p', snapshotId: 's', pageAction: 'bad' }, executionCtx)).rejects.toThrow(/pageAction/u)
     await expect(tool.execute({ action: 'act', pageId: 'p', snapshotId: 's', pageAction: 'navigate' }, executionCtx))
       .resolves.toMatchObject({ status: 'success' })
-    await expect(tool.execute({ action: 'bad' }, executionCtx)).rejects.toThrow(/read, open or act/u)
+    const shot = await tool.execute({ action: 'screenshot' }, executionCtx)
+    expect(captured).toEqual(['s-app'])
+    expect(shot).toMatchObject({ image: { attachmentId: 'image-1' } })
+    const rendered = tool.output.render({ action: 'screenshot' }, shot as never)
+    expect(rendered[1]).toMatchObject({ type: 'image', attachment: { attachmentId: 'image-1' } })
+    expect(rendered[0]).toMatchObject({ type: 'text' })
+    await expect(tool.execute({ action: 'bad' }, executionCtx)).rejects.toThrow(/read, open, act or screenshot/u)
   })
 
   it('fails closed when the composition has no page service', async () => {
@@ -275,6 +287,8 @@ describe('page open action', () => {
     await expect(tools.get(PAGES_TOOL)!.execute({ action: 'open' }, execution({ agent: { session: { id: 's-app' } } } as never)))
       .rejects.toThrow(/no page service/u)
     await expect(tools.get(PAGES_TOOL)!.execute({ action: 'act', pageId: 'p', snapshotId: 's', pageAction: 'navigate' }, execution({ agent: { session: { id: 's-app' } } } as never)))
+      .rejects.toThrow(/no page service/u)
+    await expect(tools.get(PAGES_TOOL)!.execute({ action: 'screenshot' }, execution({ agent: { session: { id: 's-app' } } } as never)))
       .rejects.toThrow(/no page service/u)
   })
 })
@@ -415,36 +429,140 @@ describe('unified tool edge cases', () => {
   })
 
   it('advertises the owner-session tools only in an application conversation', async () => {
-    const { tools, mark } = await host()
-    expect(tools.options.get(APPLICATIONS_TOOL)).toBeUndefined()
-    const whenPages = tools.options.get(PAGES_TOOL)?.when
-    const whenDrafts = tools.options.get(DRAFTS_TOOL)?.when
-    expect(whenPages).toBeTypeOf('function')
-    expect(whenDrafts).toBeTypeOf('function')
-    const context = { agent: { session: { id: 's-app' } } } as never
-    expect(await whenPages!(context)).toBe(false)
-    expect(await whenDrafts!(context)).toBe(false)
+    const { tools, mark, visible } = await host()
+    expect(tools.names()).toEqual([APPLICATIONS_TOOL, PAGES_TOOL, DRAFTS_TOOL, DELEGATION_REPORT_TOOL])
+    expect(await visible('s-app')).toEqual([APPLICATIONS_TOOL])
     mark('s-app')
-    expect(await whenPages!(context)).toBe(true)
-    expect(await whenDrafts!(context)).toBe(true)
+    expect(await visible('s-app')).toEqual([APPLICATIONS_TOOL, PAGES_TOOL, DRAFTS_TOOL])
   })
 
   it('advertises the delegation report only while a live delegation is bound', async () => {
-    const { ctx, tools } = await host()
-    const when = tools.options.get(DELEGATION_REPORT_TOOL)?.when
-    expect(when).toBeTypeOf('function')
-    const bound = { agent: { session: { id: 's-delegated' } } } as never
-    const other = { agent: { session: { id: 's-other' } } } as never
-    expect(await when!(bound)).toBe(false)
+    const { ctx, refresh, visible } = await host()
+    expect(await visible('s-delegated')).toEqual([APPLICATIONS_TOOL])
     ctx.provide('appDelegations', { active: async (id: string) => id === 's-delegated' ? { id: 'd-1' } : undefined } as never)
-    expect(await when!(bound)).toBe(true)
-    expect(await when!(other)).toBe(false)
+    refresh('s-delegated')
+    expect(await visible('s-delegated')).toEqual([APPLICATIONS_TOOL, DELEGATION_REPORT_TOOL])
+    expect(await visible('s-other')).toEqual([APPLICATIONS_TOOL])
+    refresh('s-other')
+    expect(await visible('s-other')).toEqual([APPLICATIONS_TOOL])
   })
 
   it('hides the delegation report when the delegation table cannot be read', async () => {
-    const { ctx, tools } = await host()
-    const when = tools.options.get(DELEGATION_REPORT_TOOL)?.when
+    const { ctx, refresh, visible } = await host()
+    expect(await visible('s-delegated')).toEqual([APPLICATIONS_TOOL])
     ctx.provide('appDelegations', { active: async () => { throw new Error('corrupt table') } } as never)
-    expect(await when!({ agent: { session: { id: 's-delegated' } } } as never)).toBe(false)
+    refresh('s-delegated')
+    expect(await visible('s-delegated')).toEqual([APPLICATIONS_TOOL])
+  })
+})
+
+describe('agent-scoped visibility wiring', () => {
+  it('mounts without an agents service and still registers every tool', async () => {
+    const { tools, mark } = await host([], { agents: null })
+    mark('s-app')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(tools.names()).toEqual([APPLICATIONS_TOOL, PAGES_TOOL, DRAFTS_TOOL, DELEGATION_REPORT_TOOL])
+  })
+
+  it('ignores a Session with no live Agent', async () => {
+    const missing = { get: () => undefined, list: () => [] } as unknown as StubAgents
+    const { tools, mark } = await host([], { agents: missing })
+    mark('s-missing')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(tools.names()).toEqual([APPLICATIONS_TOOL, PAGES_TOOL, DRAFTS_TOOL, DELEGATION_REPORT_TOOL])
+  })
+
+  it('syncs Agents that existed before the mount and Agents announced later', async () => {
+    const agents = new StubAgents()
+    agents.get('s-old')
+    const { ctx, mark, visible } = await host([], { agents })
+    expect(await visible('s-old')).toEqual([APPLICATIONS_TOOL])
+    mark('s-old')
+    expect(await visible('s-old')).toEqual([APPLICATIONS_TOOL, PAGES_TOOL, DRAFTS_TOOL])
+    const late = agents.get('s-late')
+    ;(ctx as unknown as { emit(name: string, payload: unknown): void }).emit('agent/created', { agent: late })
+    expect(await visible('s-late')).toEqual([APPLICATIONS_TOOL])
+  })
+
+  it('lets the newest visibility request win', async () => {
+    const { mark, visible } = await host()
+    mark('s-app')
+    mark('s-app')
+    expect(await visible('s-app')).toEqual([APPLICATIONS_TOOL, PAGES_TOOL, DRAFTS_TOOL])
+  })
+
+  it('discards an older asynchronous delegation read that resolves late', async () => {
+    const { ctx, mark, visible } = await host()
+    const resolvers: Array<(value: unknown) => void> = []
+    ctx.provide('appDelegations', {
+      active: () => new Promise((resolve) => { resolvers.push(resolve) }),
+    } as never)
+    mark('s-app')
+    mark('s-app')
+    // The newer read resolves first; the older response must not overwrite it.
+    resolvers[1]?.({ id: 'd-new' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    resolvers[0]?.({ id: 'd-old' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(await visible('s-app')).toEqual([APPLICATIONS_TOOL, PAGES_TOOL, DRAFTS_TOOL, DELEGATION_REPORT_TOOL])
+  })
+
+  it('applies a known liveness transition before the next model step captures tools', async () => {
+    const { ctx, agents, tools } = await host()
+    const appTools = ctx.get('appTools') as { refresh(id: string, live?: boolean): unknown }
+    const visible = (): string[] => tools.getAll(agents!.get('s-live')).map(tool => tool.name)
+    expect(visible()).toEqual([APPLICATIONS_TOOL])
+    appTools.refresh('s-live', true)
+    expect(visible()).toContain(DELEGATION_REPORT_TOOL)
+    appTools.refresh('s-live', false)
+    expect(visible()).not.toContain(DELEGATION_REPORT_TOOL)
+  })
+
+  it('does not let an older pending read undo a known liveness transition', async () => {
+    const { ctx, mark, agents, tools } = await host()
+    const resolvers: Array<(value: unknown) => void> = []
+    ctx.provide('appDelegations', {
+      active: () => new Promise((resolve) => { resolvers.push(resolve) }),
+    } as never)
+    mark('s-app')
+    const appTools = ctx.get('appTools') as { refresh(id: string, live?: boolean): unknown }
+    // The store just committed a live delegation; this is the known answer.
+    appTools.refresh('s-app', true)
+    const names = (): string[] => tools.getAll(agents!.get('s-app')).map(tool => tool.name)
+    expect(names()).toContain(DELEGATION_REPORT_TOOL)
+    // The mark's older read resolves with the pre-bind state. It must not
+    // overwrite the known transition that the send path already captured.
+    resolvers[0]?.(undefined)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(names()).toContain(DELEGATION_REPORT_TOOL)
+  })
+
+  it('reuses a known liveness for a later mark without reading the delegation table', async () => {
+    const { ctx, mark, agents, tools } = await host()
+    let reads = 0
+    ctx.provide('appDelegations', {
+      active: async () => { reads += 1; return undefined },
+    } as never)
+    const appTools = ctx.get('appTools') as { refresh(id: string, live?: boolean): unknown }
+    const names = (): string[] => tools.getAll(agents!.get('s-app')).map(tool => tool.name)
+    appTools.refresh('s-app', true)
+    mark('s-app')
+    expect(names()).toContain(DELEGATION_REPORT_TOOL)
+    expect(reads).toBe(0)
+    appTools.refresh('s-app', false)
+    mark('s-app')
+    expect(names()).not.toContain(DELEGATION_REPORT_TOOL)
+    expect(reads).toBe(0)
+  })
+
+  it('swallows a registry rejection instead of failing the plugin', async () => {
+    const { mark } = await host()
+    const set = vi.spyOn(AgentToolRegistry.prototype, 'set').mockImplementation(() => { throw new Error('registry disposed') })
+    try {
+      mark('s-app')
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    } finally {
+      set.mockRestore()
+    }
   })
 })

@@ -19,6 +19,7 @@ export const zh = {
   'view.opening': '打开中…',
   'view.opening.hint': '正在读取仓库状态，请稍候。',
   'view.refresh': '刷新',
+  'view.cancel': '取消',
   'view.recent': '最近',
   'view.recent.empty': '还没有打开过仓库',
   'view.back': '返回列表',
@@ -49,6 +50,9 @@ export const zh = {
   'view.worktree.total': '{count} 个变化',
   'view.worktree.note': '点击文件查看 diff',
   'view.worktree.empty': '工作区没有未提交的变化。',
+  'view.worktree.filter': '筛选文件',
+  'view.worktree.filterEmpty': '没有匹配的文件。',
+  'view.worktree.cap': '已显示前 {shown} 个文件，共 {total} 个；用筛选继续缩小。',
 
   // ── 文件 diff ─────────────────────────────────────────────────────────────
   'view.diff.subtitle': '{group} · 统一 diff',
@@ -68,6 +72,10 @@ export const zh = {
   'view.commit.noFiles': '这个提交没有文件级变化。',
   'view.commit.body': '提交说明',
   'view.commit.readonly': '只读 · 提交 {hash}',
+  'view.commit.copyHash': '复制哈希',
+  'view.commit.copied': '已复制提交哈希',
+  'view.commit.copyFailed': '复制失败，请手动选择哈希',
+  'view.notices': '通知',
   'view.show.loading': '正在读取提交详情…',
 
   // ── 错误状态（空/非仓库/超时等分开显示） ──────────────────────────────────
@@ -110,6 +118,7 @@ export const en: Record<GitBrowserKey, string> = {
   'view.opening': 'Opening…',
   'view.opening.hint': 'Reading the repository status…',
   'view.refresh': 'Refresh',
+  'view.cancel': 'Cancel',
   'view.recent': 'Recent',
   'view.recent.empty': 'No repository opened yet',
   'view.back': 'Back to list',
@@ -126,7 +135,7 @@ export const en: Record<GitBrowserKey, string> = {
   'view.repo.detached': 'Detached HEAD',
   'view.repo.upstream': '{upstream}',
   'view.repo.aheadBehind': '↑ {ahead} · ↓ {behind}',
-  'view.repo.dirty': '{count} change(s)',
+  'view.repo.dirty': 'Changes: {count}',
   'view.repo.clean': 'Working tree clean',
   'view.repo.lastCommit': 'Latest: {hash} {subject}',
 
@@ -136,9 +145,12 @@ export const en: Record<GitBrowserKey, string> = {
   'view.group.unstaged': 'Unstaged',
   'view.group.untracked': 'Untracked',
   'view.group.conflict': 'Conflicted',
-  'view.worktree.total': '{count} change(s)',
+  'view.worktree.total': 'Changes: {count}',
   'view.worktree.note': 'Choose a file to see its diff',
   'view.worktree.empty': 'No uncommitted change in the working tree.',
+  'view.worktree.filter': 'Filter files',
+  'view.worktree.filterEmpty': 'No matching file.',
+  'view.worktree.cap': 'Showing the first {shown} of {total} files; narrow it with the filter.',
 
   'view.diff.subtitle': '{group} · unified diff',
   'view.diff.stats': '+{additions} −{deletions}',
@@ -149,13 +161,17 @@ export const en: Record<GitBrowserKey, string> = {
   'view.diff.loading': 'Reading the diff…',
   'view.diff.readonly': 'Read-only · no stage/commit',
 
-  'view.history.total': 'Latest {count} commit(s)',
+  'view.history.total': 'Latest commits: {count}',
   'view.history.empty': 'No commit to show yet.',
   'view.history.select': 'Choose a commit to see its detail.',
   'view.commit.files': 'File statistics',
   'view.commit.noFiles': 'This commit records no file-level change.',
   'view.commit.body': 'Commit message',
   'view.commit.readonly': 'Read-only · commit {hash}',
+  'view.commit.copyHash': 'Copy hash',
+  'view.commit.copied': 'Commit hash copied',
+  'view.commit.copyFailed': 'Copy failed; select the hash manually',
+  'view.notices': 'Notices',
   'view.show.loading': 'Reading the commit…',
 
   'view.error.notRepo.title': 'Not a git repository',

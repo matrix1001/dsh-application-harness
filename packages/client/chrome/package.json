@@ -1,9 +1,9 @@
 {
   "name": "@matrix1001/dsh-application-harness-client-chrome",
   "description": "Shared application world-view page chrome (Section + TabBar): a browser-static library each consuming client bundle inlines",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "engines": {
-    "dsh": "0.2.3-alpha.2"
+    "dsh": "0.2.3-alpha.3"
   },
   "publishConfig": {
     "access": "public"
@@ -34,16 +34,12 @@
   "license": "MIT",
   "devDependencies": {
     "@testing-library/react": "^16.1.0",
-    "@types/react": "~18.3.1",
-    "@types/react-dom": "^18.3.1",
-    "react": "^18.2.0",
-    "react-dom": "^18.2.0",
-    "@deepseek-ai/cordis": "4.2.0-alpha.1",
+    "@types/react": "~19.3",
+    "@types/react-dom": "~19.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "@matrix1001/dsh-application-harness-client-applications": "workspace:*",
     "@matrix1001/dsh-application-harness-host-bridge": "workspace:*"
-  },
-  "peerDependencies": {
-    "@deepseek-ai/cordis": "4.2.0-alpha.1"
   },
   "author": "matrix1001"
 }

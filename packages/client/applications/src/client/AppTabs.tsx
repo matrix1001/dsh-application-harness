@@ -21,7 +21,7 @@ import {
   type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode,
 } from 'react'
 import { Menu, type MenuEntry } from '@matrix1001/dsh-application-harness-client-chrome'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { AppInfo } from '@matrix1001/dsh-application-harness-host-bridge/client'
 import type { ApplicationView } from './contract.ts'
 import { AppIcon } from './AppIcon.tsx'

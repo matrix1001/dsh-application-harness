@@ -7,7 +7,7 @@
  */
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {
   Caller, HistoryRecord, PendingConfirmation,
 } from '@matrix1001/dsh-application-harness-host-bridge/client'
@@ -59,6 +59,7 @@ function confirmation(id: string, caller: Caller): PendingConfirmation {
     caller,
     capability: 'workbook#delete',
     reason: 'the agent wants to delete a task',
+    interaction: { kind: 'page', clientId: 'peer-1', pageId: 'page-1' },
     at: '2026-01-01T00:00:02.000Z',
   }
 }
@@ -74,7 +75,7 @@ describe('CallOutcomeView', () => {
     expect(view.queryByText('threw')).toBeNull()
   })
 
-  it('renders a rejection and a failure with their code and message, and a cancellation bare', () => {
+  it('renders a rejection, a failure, a cancellation and an unknown with their code and message', () => {
     const rejected: CallOutcome = {
       callId: 'call-2', status: 'rejected', error: { code: 'platform.denied', message: 'the user refused' }
     }
@@ -91,10 +92,19 @@ describe('CallOutcomeView', () => {
     expect(failedView.getByText('no space left')).toBeDefined()
     failedView.unmount()
 
-    const cancelled: CallOutcome = { callId: 'call-4', status: 'cancelled' }
+    const cancelled: CallOutcome = { callId: 'call-4', status: 'cancelled', error: { code: 'platform.cancelled', message: 'cancelled' } }
     const cancelledView = render(<CallOutcomeView outcome={cancelled} t={t} />)
     expect(cancelledView.container.querySelector('[data-status="cancelled"]')).not.toBeNull()
     expect(cancelledView.getByText('cancelled')).toBeDefined()
+    cancelledView.unmount()
+
+    // The fifth state is reserved (no current producer); the panel must still
+    // show it distinctly when a future host hands one over.
+    const unknown: CallOutcome = { callId: 'call-5', status: 'unknown', error: { code: 'platform.result-unknown', message: 'the result could not be determined' } }
+    const unknownView = render(<CallOutcomeView outcome={unknown} t={t} />)
+    expect(unknownView.container.querySelector('[data-status="unknown"]')).not.toBeNull()
+    expect(unknownView.getByText('platform.result-unknown')).toBeDefined()
+    expect(unknownView.getByText('the result could not be determined')).toBeDefined()
   })
 })
 
@@ -354,6 +364,9 @@ describe('ConfirmationsList', () => {
     expect(stamp.getAttribute('title')).toBe('2026-01-01T00:00:02.000Z')
     fireEvent.click(view.getByText('confirm.allowOnce'))
     await waitFor(() => expect(answer).toHaveBeenCalledWith('confirmation-1', 'allowed-once'))
+    // The row re-enables only after the answer settles; React 19 may flush
+    // that state after the mock resolves, so wait for it before the next click.
+    await waitFor(() => expect(view.container.querySelector('[data-confirm-pending]')).toBeNull())
     fireEvent.click(view.getByText('confirm.deny'))
     await waitFor(() => expect(answer).toHaveBeenCalledWith('confirmation-1', 'denied'))
   })

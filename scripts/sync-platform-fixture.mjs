@@ -42,9 +42,11 @@ export const FIXTURE_PACKAGES = [
   'dsh-client-ui-chat',
   'dsh-client-ui-context-menu',
   'dsh-client-ui-conversation',
+  'dsh-client-ui-primitives',
   'dsh-client-ui-renderer',
   'dsh-client-ui-session',
   'dsh-client-ui-session-status',
+  'dsh-client-ui-slots',
   'dsh-token-meter',
 ]
 

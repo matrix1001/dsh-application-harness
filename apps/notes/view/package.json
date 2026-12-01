@@ -1,6 +1,6 @@
 {
   "name": "@matrix1001/dsh-application-harness-notes-view",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "The notes application page for the applications shell",
   "type": "module",
   "main": "lib/index.js",
@@ -23,7 +23,7 @@
   ],
   "license": "MIT",
   "engines": {
-    "dsh": "0.2.3-alpha.2"
+    "dsh": "0.2.3-alpha.3"
   },
   "dsh": {
     "client": {
@@ -41,19 +41,19 @@
     "watch": "tsdown --watch"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "4.2.0-alpha.1"
+    "@deepseek-ai/cordis": "4.2.0-alpha.2"
   },
   "devDependencies": {
     "@matrix1001/dsh-application-harness-client-applications": "workspace:*",
     "@matrix1001/dsh-application-harness-client-chrome": "workspace:*",
-    "@deepseek-ai/cordis": "4.2.0-alpha.1",
-    "@deepseek-ai/dsh-client-locale": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-client-ui-slots": "0.2.3-alpha.2",
+    "@deepseek-ai/cordis": "4.2.0-alpha.2",
+    "@deepseek-ai/dsh-client-locale": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-client-ui-slots": "0.2.3-alpha.3",
     "@testing-library/react": "^16.1.0",
-    "@types/react": "~18.3.1",
-    "@types/react-dom": "~18.3.1",
-    "react": "^18.2.0",
-    "react-dom": "^18.2.0"
+    "@types/react": "~19.3",
+    "@types/react-dom": "~19.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "repository": {
     "type": "git",

@@ -10,6 +10,9 @@
   "references": [
     {
       "path": "../../../packages/client/applications"
+    },
+    {
+      "path": "../../../packages/client/chrome"
     }
   ]
 }

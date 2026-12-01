@@ -24,4 +24,15 @@ describe('createSnapshotStore', () => {
     localStorage.setItem('app-store-test', '{bad')
     expect(createSnapshotStore({ n: 1 }, { persist: { name: 'app-store-test' } }).getSnapshot()).toEqual({ n: 1 })
   })
+
+  it('validates a persisted value with the caller parser', () => {
+    localStorage.setItem('app-store-parsed', JSON.stringify({ version: 1, value: 'kept' }))
+    const parse = (value: unknown): { value: string } | undefined => {
+      const record = value as { version?: unknown; value?: unknown }
+      return record.version === 1 && typeof record.value === 'string' ? { value: record.value } : undefined
+    }
+    expect(createSnapshotStore({ value: 'fallback' }, { persist: { name: 'app-store-parsed', parse } }).getSnapshot()).toEqual({ value: 'kept' })
+    localStorage.setItem('app-store-parsed', JSON.stringify({ version: 2, value: 'old' }))
+    expect(createSnapshotStore({ value: 'fallback' }, { persist: { name: 'app-store-parsed', parse } }).getSnapshot()).toEqual({ value: 'fallback' })
+  })
 })

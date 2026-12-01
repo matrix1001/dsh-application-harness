@@ -29,10 +29,11 @@
  * @module @matrix1001/dsh-application-harness-host-bridge
  */
 
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync } from 'node:fs'
-import { createHash, randomUUID } from 'node:crypto'
-import { homedir, tmpdir } from 'node:os'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, statSync, unlinkSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
@@ -47,12 +48,14 @@ import { ActivationFileStore } from './activation.ts'
 import { ModelSelectionStore } from './models.ts'
 import { ModelUsageStore, type ModelUsageRecord } from './usage.ts'
 import { ModelLimitGate, ModelLimitStore } from './limits.ts'
-import { readVersionedJson, writeVersionedJson } from './platform-files.ts'
+import { SettingsFileStore, SETTINGS_DEFAULTS, withinDirectory, type AppSettings } from './settings.ts'
+import { classifyDirectory, type AppRootCacheEntry, type IdentityInputs, type SessionIdentity } from './identity.ts'
 import { DelegationStore, MAX_DELEGATION_SUPPLEMENT, delegationContextMessage } from './delegations.ts'
 import type { DelegationReportInput } from './delegations.ts'
 import { FileHistory } from './history.ts'
 import { FileTasks } from './tasks.ts'
 import { OnboardingFileStore } from './onboarding.ts'
+import { DataPlanStore, type DataPlanEntry } from './data-plans.ts'
 import { eventCapability } from '@matrix1001/dsh-application-harness-runtime'
 import type {
   ApplicationRuntime, AppDeclaration, AppRegistration, ConfirmationAnswer, ConfirmationPort, ConfirmationRequest, ObjectRef, OperationPolicy, OperationPolicyEntry, RuntimeState,
@@ -75,7 +78,7 @@ import type { ApprovalService } from '@deepseek-ai/dsh-user-approval'
 // wire type at all (`JsonValue`).
 import type {
   AppDataBackup, AppDataExport, AppDataImportPreview, AppDataImportResult, AppDataInfo, AppDataPruneResult, AppDataRestoreConflict, AppDataRestorePreview, AppDataRestoreResult, AppInfo, AppStatus, CallOutcome, Caller, CapabilityGrant, ConfirmationDecision, ConfirmationOutcome,
-  DelegationInfo, HistoryRecord, JsonValue, ModelCatalog, ModelLimits, ModelUsageSummary, ObjectResolutionResult, OnboardingState, PageCommand, PendingConfirmation, TaskCancelResult, TaskSnapshot, WatchEvent,
+  DelegationInfo, HistoryRecord, InteractionContext, JsonValue, ModelCatalog, ModelLimits, ModelUsageSummary, ObjectResolutionResult, OnboardingState, PageCommand, PendingConfirmation, TaskCancelResult, TaskSnapshot, WatchEvent,
 } from './types.ts'
 
 export type * from './types.ts'
@@ -114,8 +117,8 @@ export interface Config {
   policiesPath?: string
   /** Where the disabled-application set lives; absent = the harness home. */
   activationPath?: string
-  /** Where the current development-session binding lives; absent = the harness home. */
-  developmentPath?: string
+  /** Where the application-area settings live; absent = the harness home. */
+  settingsPath?: string
   /** Where the per-application fixed model routes live; absent = the harness home. */
   modelSelectionsPath?: string
   /** Where the per-application model usage aggregates live; absent = the harness home. */
@@ -143,7 +146,6 @@ export interface Config {
    * after every explicit registration, so the full application tool surface is
    * independent of which browser entry opened the conversation.
    */
-  conversationPath?: string
   /**
    * Where the durable delegation records live. Absent = the harness home's
    * `application-harness/delegations.json` (the same convention as the other
@@ -166,12 +168,12 @@ interface PendingConfirmationEntry {
   readonly settle: (answer: ConfirmationAnswer) => void
 }
 
-/** How long an import/restore preview plan stays committable. */
-const DATA_PLAN_TTL_MS = 5 * 60 * 1000
-/** Bound the plan table; an old preview is cheap to recreate. */
-const DATA_PLAN_LIMIT = 50
+/** The one transfer bound: an export larger than this cannot be imported back. */
+const MAX_TRANSFER_BYTES = 64 * 1024 * 1024
 /** Refuse an import body before JSON.parse allocates a tree for it. */
-const MAX_IMPORT_BYTES = 8 * 1024 * 1024
+const MAX_IMPORT_BYTES = MAX_TRANSFER_BYTES
+/** Refuse to produce an export the same page could not import. */
+const MAX_EXPORT_BYTES = MAX_TRANSFER_BYTES
 /** Refuse deeply nested imports; a JSON export is a document tree, not a stack. */
 const MAX_IMPORT_DEPTH = 40
 const MAX_IMPORT_NODES = 200_000
@@ -191,21 +193,6 @@ function assertBoundedJson(value: unknown): void {
       for (const entry of Object.values(next.value)) stack.push({ value: entry, depth: next.depth + 1 })
     }
   }
-}
-
-type DataPlanKind = 'import' | 'restore'
-type DataPlanResult = AppDataImportResult | AppDataRestoreResult
-
-interface DataPlanEntry {
-  readonly kind: DataPlanKind
-  readonly appId: string
-  readonly payload: { readonly json?: string; readonly backupPath?: string }
-  /** Fingerprint the preview was computed from; the commit refuses a changed base. */
-  readonly baseRevision: string
-  readonly expiresAt: number
-  used: boolean
-  /** requestId → result, so a retry returns the first committed answer. */
-  readonly results: Map<string, DataPlanResult>
 }
 
 /**
@@ -235,7 +222,7 @@ export class ApplicationBridge extends TypertRemoteService {
   static inject = ['applications', 'applicationStore']
 
   /** The row config schema: validated before the plugin starts (fail loud). */
-  static Config = Schema.object({ grantsPath: Schema.string(), policiesPath: Schema.string(), activationPath: Schema.string(), developmentPath: Schema.string(), onboardingPath: Schema.string(), historyPath: Schema.string(), tasksPath: Schema.string(), conversationPath: Schema.string(), modelSelectionsPath: Schema.string(), modelUsagePath: Schema.string(), modelLimitsPath: Schema.string(), delegationsPath: Schema.string() })
+  static Config = Schema.object({ grantsPath: Schema.string(), policiesPath: Schema.string(), activationPath: Schema.string(), onboardingPath: Schema.string(), historyPath: Schema.string(), tasksPath: Schema.string(), modelSelectionsPath: Schema.string(), modelUsagePath: Schema.string(), modelLimitsPath: Schema.string(), delegationsPath: Schema.string(), settingsPath: Schema.string() })
 
   private readonly runtime: ApplicationRuntime
   /** The host-side first-run record (fail-open reads, atomic serialized writes). */
@@ -255,8 +242,12 @@ export class ApplicationBridge extends TypertRemoteService {
   private readonly dataPath: string
   /** The single owner of the application database. */
   private readonly appStore: AppStore
-  /** The durable application-conversation Session identity (host-owned, not a browser preference). */
-  private readonly conversationPath: string
+  /** The durable application-area settings (conversation directory, screenshot switch). */
+  private readonly settingsStore: SettingsFileStore
+  private readonly settingsReady: Promise<void>
+  private settings: AppSettings = SETTINGS_DEFAULTS
+  /** The last settings read failure; screenshot capability fail-closes on it. */
+  private settingsProblem: string | undefined
   /**
    * The host's durable delegation records. The application port and the
    * browser's management surface both read this one store; it is also where the
@@ -269,11 +260,13 @@ export class ApplicationBridge extends TypertRemoteService {
     unmark?(sessionId: string): void
     has?(sessionId: string): boolean
     markDevelopment?(sessionId: string, appId: string): void
+    refresh?(sessionId: string, live?: boolean): Promise<void> | void
   } | undefined
   /** The persisted application-conversation Session, when one exists. */
   private readonly conversationSessionIds = new Set<string>()
   /** The one startup read; explicit registration awaits it before writing. */
   private readonly conversationReady: Promise<void>
+  private readonly developmentReady: Promise<void>
   /** The durable disabled-application set and its startup read. */
   private readonly activationFile: ActivationFileStore
   private readonly activationReady: Promise<void>
@@ -299,10 +292,9 @@ export class ApplicationBridge extends TypertRemoteService {
   private readonly pagePeers = new Map<string, string>()
   private readonly draftShares = new Map<string, { readonly sessionId: string; readonly pageId: string; readonly draftId: string; readonly fields?: readonly string[] }>()
   private readonly pageCommands = new Map<string, { readonly pageId?: string; readonly peer: string; readonly resolve: (accepted: boolean, error?: string, result?: JsonValue) => void; readonly timer: ReturnType<typeof setTimeout> }>()
-  /** The durable development-session binding (one at a time). */
-  private readonly developmentPath: string
-  private readonly developmentReady: Promise<void>
   private readonly developmentSessions = new Map<string, Set<string>>()
+  /** Per app-root validation cache for directory-derived identity. */
+  private readonly identityCache = new Map<string, AppRootCacheEntry>()
   /** Page-instance and snapshot ids, assigned by the host, never by the page. */
   private pageSerial = 0
   private snapshotSerial = 0
@@ -323,6 +315,8 @@ export class ApplicationBridge extends TypertRemoteService {
   private readonly confirmations = new Map<string, PendingConfirmationEntry>()
   /** Live watch streams; each gets every event from the moment it opens. */
   private readonly watchers = new Map<WatchQueue, string>()
+  /** Open watch streams per Peer: the last one leaving cancels its page questions. */
+  private readonly watchPeers = new Map<string, number>()
   /**
    * The import queue: one import (backup, write, reload) at a time across the
    * whole database. Two imports must not take overlapping snapshots or
@@ -331,7 +325,7 @@ export class ApplicationBridge extends TypertRemoteService {
   private importChain: Promise<unknown> = Promise.resolve()
   private serial = 0
   /** Short-lived import/restore preview plans, keyed by plan id. */
-  private readonly dataPlans = new Map<string, DataPlanEntry>()
+  private readonly dataPlans = new DataPlanStore()
 
   /**
    * Mount the surface: take the runtime, become its confirmation channel, and
@@ -371,12 +365,24 @@ export class ApplicationBridge extends TypertRemoteService {
     this.appStore = appStore
     /* v8 ignore next -- AppStore without a file is the in-memory embedding case */
     this.dataPath = this.appStore.dbPath ?? ':memory:'
-    /* v8 ignore next -- deployment always supplies conversationPath; this is a boot fallback */
-    this.conversationPath = config.conversationPath ?? dshHomePath('application-harness/app-conversation.json')
-    this.conversationReady = this.loadAppConversation()
+    /* v8 ignore next -- deployment supplies settingsPath; the fallback is a bare-row boot */
+    this.settingsStore = new SettingsFileStore(config.settingsPath ?? dshHomePath('application-harness/settings.json'))
+    this.settingsReady = this.loadSettings()
+    this.conversationReady = this.rebuildFromWorkspaces()
+    this.developmentReady = this.conversationReady
     this.delegationStore = new DelegationStore({
       path: config.delegationsPath ?? dshHomePath('application-harness/delegations.json'),
       onChange: (changedAppId) => { this.broadcast({ kind: 'changed', appId: changedAppId }) },
+      onSessionChange: async (sessionId, live) => {
+        try {
+          await this.appTools?.refresh?.(sessionId, live)
+        } catch (error) {
+          // The delegation mutation is already committed; a visibility failure
+          // must not turn a delivered send into an error. The report tool will
+          // be picked up by the next state-driven refresh or the next Agent.
+          this.ctx.logger.warn(`tool visibility for ${sessionId} was not refreshed: ${String(error)}`)
+        }
+      },
       onProblem: (problem) => { this.ctx.logger.warn(problem) },
     })
     runtime.useDelegationStore(this.delegationStore)
@@ -396,8 +402,37 @@ export class ApplicationBridge extends TypertRemoteService {
     this.modelLimitsReady = this.modelLimitsStore.load().catch((error: unknown) => {
       this.ctx.logger.warn(`model limits ${modelLimitsPath} could not be read: ${String(error)}`)
     })
-    this.developmentPath = config.developmentPath ?? dshHomePath('application-harness/development.json')
-    this.developmentReady = this.loadDevelopment()
+
+    // Applications register in their own order after this row mounts. A
+    // directory-derived mark can only be built once the application exists, so
+    // rebuild whenever the registry changes.
+    ctx.effect(() => this.runtime.onLifecycle(() => {
+      void this.rebuildFromWorkspaces()
+    }), 'application-harness: directory marks follow the application registry')
+
+    // A listing mark has no meaning once its application leaves the registry.
+    // The Session itself stays; only the in-memory mark and scope are dropped.
+    ctx.effect(() => this.runtime.onLifecycle((notice) => {
+      const sessions = this.developmentSessions.get(notice.appId)
+      if (sessions === undefined || this.runtime.list().some(entry => entry.declaration.id === notice.appId)) return
+      for (const sessionId of sessions) this.appTools?.unmark?.(sessionId)
+      this.developmentSessions.delete(notice.appId)
+    }), 'application-harness: development listing marks follow application removal')
+
+    // A development Session starts from the standard preset, so the prompt is
+    // where it learns its application, source focus and boundary. The section
+    // reads the live binding at assembly time; clearing the binding withdraws
+    // it on the next turn.
+    ctx.inject(['systemPrompt'], (inner) => {
+      const systemPrompt = inner.get('systemPrompt') as {
+        section(input: { name: string; order: number; text: (context: { readonly session?: { readonly id: string } }) => string }): () => void
+      }
+      systemPrompt.section({
+        name: 'application-harness/development-session',
+        order: -900,
+        text: (context) => this.developmentPrompt(context.session?.id),
+      })
+    })
     ctx.provide('appDrafts', {
       read: async (sessionId: string, input: { readonly pageId: string; readonly draftId: string; readonly fields?: readonly string[] }) => await this.readDraft(sessionId, input),
       update: async (sessionId: string, input: { readonly pageId: string; readonly draftId: string; readonly revision: string; readonly values: JsonValue }) => await this.updateDraft(sessionId, input),
@@ -405,7 +440,17 @@ export class ApplicationBridge extends TypertRemoteService {
     ctx.provide('appPages', {
       open: async (sessionId: string, input: { readonly view?: string; readonly record?: { readonly kind: string; readonly id: string } }) => await this.openPage(sessionId, input),
       act: async (sessionId: string, input: { readonly pageId: string; readonly snapshotId: string; readonly action: 'navigate' | 'set-filters' | 'select'; readonly input?: unknown }) => await this.actPage(sessionId, input),
+      screenshot: async (sessionId: string) => await this.screenshotPage(sessionId),
     } as never)
+    // The listing marks only decide what the area shows. This guard is the
+    // authorization fence: an application tool is refused once the Session's
+    // live working directory leaves the directory its mark came from (for
+    // example after entering a Worktree). Returning restores the capability.
+    const tools = this.ctx.get('tools') as {
+      guard?: (guard: (execution: { readonly name: string; readonly agent?: { readonly session: { readonly id: string } } }) => string | { readonly reason: string; readonly info?: { readonly name: string; readonly code: string } } | undefined) => () => void
+    } | undefined
+    /* v8 ignore next -- compositions without a tool registry install no guard */
+    ctx.effect(() => tools?.guard?.(execution => this.denyOutOfDirectory(execution)) ?? (() => {}), 'application-harness: directory-scoped capability fence')
     ctx.provide('applicationModelSettings', {
       selection: (appId: string) => this.modelSelections.get(appId),
     } as never)
@@ -432,6 +477,7 @@ export class ApplicationBridge extends TypertRemoteService {
         unmark?(sessionId: string): void
         has?(sessionId: string): boolean
         markDevelopment?(sessionId: string, appId: string): void
+        refresh?(sessionId: string, live?: boolean): Promise<void> | void
       } | undefined
       void this.conversationReady.then(() => {
         for (const sessionId of this.conversationSessionIds) this.appTools?.mark(sessionId)
@@ -592,51 +638,16 @@ export class ApplicationBridge extends TypertRemoteService {
     }
     if (declared?.kind === 'own-sqlite' && declared.path !== undefined) {
       const path = join(dirname(this.dataPath), declared.path)
-      let byteSize: number | undefined
-      /* v8 ignore next -- an absent files path still reports its declared path */
-      try { byteSize = statSync(path).size } catch { byteSize = undefined }
-      return {
-        appId,
-        path,
-        /* v8 ignore next -- absent file fallback; both sides are exercised in data.spec */
-        ...(byteSize === undefined ? {} : { byteSize }),
-        /* v8 ignore next -- declarable own-sqlite data requires schemaVersion */
-        /* v8 ignore next -- a declarable files declaration always carries schemaVersion */
-        schemaVersion: declared.schemaVersion ?? 0,
-        documentCount: 0,
-        collections: {},
-        backups: [],
-        backupCount: 0,
-      }
+      return fileDataInfo(appId, path, declared.schemaVersion)
     }
     if (declared !== undefined && declared.kind !== 'unified') {
       /* v8 ignore next -- a declarable files declaration always carries a path */
       const path = declared.path === undefined ? this.dataPath : join(dirname(this.dataPath), declared.path)
-      let byteSize: number | undefined
-      /* v8 ignore next -- an absent files path still reports its declared path */
-      try { byteSize = statSync(path).size } catch { byteSize = undefined }
-      return {
-        appId,
-        path,
-        /* v8 ignore next -- absent file fallback; both sides are exercised in data.spec */
-        ...(byteSize === undefined ? {} : { byteSize }),
-        /* v8 ignore next -- a declarable files declaration always carries schemaVersion */
-        schemaVersion: declared.schemaVersion ?? 0,
-        documentCount: 0,
-        collections: {},
-        backups: [],
-        backupCount: 0,
-      }
+      return fileDataInfo(appId, path, declared.schemaVersion)
     }
     const namespace = this.unifiedNamespace(appId)
     const { backups, backupCount } = this.dataBackups()
-    const dump = this.appStore.exportAll()
-    const app = dump.apps[namespace]
-    const documents = app?.documents ?? {}
-    const appCollections = (app?.collections ?? {}) as Record<string, unknown[]>
-    const collections = Object.fromEntries(Object.entries(appCollections).map(([name, rows]) => [name, rows.length]))
-    const docRecords = documents as Record<string, { schemaVersion: number }>
-    const schemaVersion = Object.values(docRecords).reduce((max, doc) => Math.max(max, doc.schemaVersion), 0)
+    const stats = this.appStore.dataStats(namespace)
     const byteSize = this.appStore.byteSize()
     let walByteSize: number | undefined
     if (this.dataPath !== ':memory:') {
@@ -648,19 +659,25 @@ export class ApplicationBridge extends TypertRemoteService {
     return {
       appId,
       path: this.dataPath === ':memory:' ? '' : this.dataPath,
-      /* v8 ignore next -- an on-disk database always has a file size */
-      /* v8 ignore next -- absent file fallback; both sides are exercised in data.spec */
       ...(byteSize === undefined ? {} : { byteSize }),
       /* v8 ignore next 2 -- a live SQLite database always has a WAL; the absent branch is the in-memory case */
       ...(walByteSize === undefined ? {} : { walByteSize }),
       /* v8 ignore next -- totalByteSize follows the same on-disk/in-memory split */
       ...(totalByteSize === undefined ? {} : { totalByteSize }),
-      schemaVersion,
-      documentCount: Object.keys(documents).length,
-      collections,
+      schemaVersion: Math.max(declared?.schemaVersion ?? 0, stats.schemaVersion),
+      documentCount: stats.documentCount,
+      collections: stats.collections,
       backups,
       backupCount,
     }
+  }
+
+  /** Rebuild the unified database file and answer its new size (maintenance). */
+  @Remote
+  dataCompact(): { byteSize?: number } {
+    this.appStore.compact()
+    const byteSize = this.appStore.byteSize()
+    return byteSize === undefined ? {} : { byteSize }
   }
 
   /**
@@ -741,7 +758,13 @@ export class ApplicationBridge extends TypertRemoteService {
     const dump = this.appStore.exportAll()
     const app = dump.apps[namespace]
     const filtered: DataStoreExport = { version: 1, exportedAt: dump.exportedAt, apps: app === undefined ? {} : { [namespace]: app } }
-    return { fileName: `application-harness-${appId}.json`, json: `${JSON.stringify(filtered, null, 2)}\n` }
+    // Compact form: this is a transfer document, and indentation would push a
+    // 50 MiB inbox past the import bound the same page enforces.
+    const json = `${JSON.stringify(filtered)}\n`
+    if (Buffer.byteLength(json, 'utf8') > MAX_EXPORT_BYTES) {
+      throw new Error(`the export exceeds ${String(MAX_EXPORT_BYTES)} bytes; use the SQLite backup path instead`)
+    }
+    return { fileName: `application-harness-${appId}.json`, json }
   }
 
   /**
@@ -768,7 +791,7 @@ export class ApplicationBridge extends TypertRemoteService {
         collections: summary.collections,
         ...this.importDelta(current, filtered.apps[namespace]!),
       }
-      return this.attachDataPlan('import', appId, { json }, this.planFingerprint(current, json), preview)
+      return this.dataPlans.attach('import', appId, { json }, this.planFingerprint(current, json), preview)
     } finally {
       memory.close()
     }
@@ -787,7 +810,7 @@ export class ApplicationBridge extends TypertRemoteService {
     this.requireRegisteredApp(appId)
     const namespace = this.unifiedNamespace(appId)
     const plan = this.restorePlan(appId, namespace, backupPath)
-    return this.attachDataPlan('restore', appId, { backupPath: plan.preview.backupPath }, plan.preview.previewFingerprint, plan.preview)
+    return this.dataPlans.attach('restore', appId, { backupPath: plan.preview.backupPath }, plan.preview.previewFingerprint, plan.preview)
   }
 
   /**
@@ -805,7 +828,7 @@ export class ApplicationBridge extends TypertRemoteService {
   @Remote
   async dataRestore(appId: string, planId: string, requestId: string): Promise<AppDataRestoreResult> {
     return await this.serializedImport(async () => {
-      const taken = this.takeDataPlan(planId, 'restore', appId, requestId)
+      const taken = this.dataPlans.take(planId, 'restore', appId, requestId)
       if (taken.replay !== undefined) return taken.replay as AppDataRestoreResult
       const backupPath = taken.plan.payload.backupPath!
       const previewFingerprint = taken.plan.baseRevision
@@ -859,7 +882,7 @@ export class ApplicationBridge extends TypertRemoteService {
       }
       const committed = { ...result, reload, ...(reloadError === undefined ? {} : { reloadError }) }
       this.broadcast({ kind: 'changed', appId })
-      this.completeDataPlan(taken.plan, requestId, committed)
+      this.dataPlans.complete(taken.plan, requestId, committed)
       await this.pruneBackupsAfterCommit()
       return committed
     })
@@ -868,62 +891,7 @@ export class ApplicationBridge extends TypertRemoteService {
   /** Drop a preview plan explicitly (the data page's cancel path). */
   @Remote
   discardDataPlan(planId: string): boolean {
-    return this.dataPlans.delete(planId)
-  }
-
-  /** Store a plan and attach its token to the preview. */
-  private attachDataPlan<T extends AppDataImportPreview | AppDataRestorePreview>(
-    kind: DataPlanKind,
-    appId: string,
-    payload: DataPlanEntry['payload'],
-    baseRevision: string,
-    preview: Omit<T, 'planId' | 'expiresAt'>,
-  ): T {
-    this.pruneDataPlans()
-    const id = `plan_${randomUUID()}`
-    const expiresAt = Date.now() + DATA_PLAN_TTL_MS
-    this.dataPlans.set(id, {
-      kind, appId, payload, baseRevision, expiresAt, used: false, results: new Map(),
-    })
-    while (this.dataPlans.size > DATA_PLAN_LIMIT) {
-      const oldest = this.dataPlans.keys().next().value
-      /* v8 ignore next -- a non-empty map always yields a key */
-      if (oldest === undefined) break
-      this.dataPlans.delete(oldest)
-    }
-    return { ...preview, planId: id, expiresAt } as T
-  }
-
-  /** Take a committable plan, or replay the result of the same requestId. */
-  private takeDataPlan(
-    planId: string,
-    kind: DataPlanKind,
-    appId: string,
-    requestId: string | undefined,
-  ): { plan: DataPlanEntry; replay?: DataPlanResult } {
-    this.pruneDataPlans()
-    const plan = this.dataPlans.get(planId)
-    if (plan === undefined) throw new Error('the data plan is missing or expired; preview again')
-    if (plan.kind !== kind || plan.appId !== appId) throw new Error('the data plan belongs to a different application or operation')
-    if (requestId === undefined || requestId === '') throw new Error('committing a data plan requires a request id')
-    if (plan.used) {
-      const result = plan.results.get(requestId)
-      if (result !== undefined) return { plan, replay: result }
-      throw new Error('the data plan was already committed with a different request id; preview again')
-    }
-    return { plan }
-  }
-
-  /** Record a committed plan's result for idempotent retries. */
-  private completeDataPlan(plan: DataPlanEntry, requestId: string, result: DataPlanResult): void {
-    plan.used = true
-    plan.results.set(requestId, result)
-  }
-
-  /** Drop expired plans; called before using/creating one. */
-  private pruneDataPlans(): void {
-    const now = Date.now()
-    for (const [id, plan] of this.dataPlans) if (now > plan.expiresAt) this.dataPlans.delete(id)
+    return this.dataPlans.discard(planId)
   }
 
   /** The import plan's base: current namespace plus the submitted JSON. */
@@ -963,23 +931,11 @@ export class ApplicationBridge extends TypertRemoteService {
     return candidate
   }
 
-  /** Read one app's namespace out of a backup through a temporary copy. */
+  /** Read one app's namespace out of a read-only attached backup. */
   private readBackupApp(path: string, namespace: string, appId: string = namespace): DataStoreExport['apps'][string] {
-    const temporary = mkdtempSync(`${tmpdir()}/application-harness-restore-`)
-    const copy = join(temporary, 'backup.sqlite')
-    try {
-      copyFileSync(path, copy)
-      const store = new SqliteDataStore({ dbPath: copy })
-      try {
-        const app = store.exportAll().apps[namespace]
-        if (app === undefined) throw new Error(`the backup has no data for ${appId}`)
-        return app
-      } finally {
-        store.close()
-      }
-    } finally {
-      rmSync(temporary, { recursive: true, force: true })
-    }
+    const app = this.appStore.readNamespaceFromFile(path, namespace)
+    if (app === undefined) throw new Error(`the backup has no data for ${appId}`)
+    return app
   }
 
   /** One-shot fingerprint over the live namespace, backup namespace and path. */
@@ -1110,7 +1066,7 @@ export class ApplicationBridge extends TypertRemoteService {
   @Remote
   async dataImport(appId: string, planId: string, requestId: string): Promise<AppDataImportResult> {
     return await this.serializedImport(async () => {
-      const taken = this.takeDataPlan(planId, 'import', appId, requestId)
+      const taken = this.dataPlans.take(planId, 'import', appId, requestId)
       if (taken.replay !== undefined) return taken.replay as AppDataImportResult
       const json = taken.plan.payload.json!
       const registration = this.runtime.list().find(entry => entry.declaration.id === appId)
@@ -1158,7 +1114,7 @@ export class ApplicationBridge extends TypertRemoteService {
       }
       this.broadcast({ kind: 'changed', appId })
       const committed = { ...base, reload, ...(reloadError === undefined ? {} : { reloadError }) }
-      this.completeDataPlan(taken.plan, requestId, committed)
+      this.dataPlans.complete(taken.plan, requestId, committed)
       await this.pruneBackupsAfterCommit()
       return committed
     })
@@ -1233,7 +1189,7 @@ export class ApplicationBridge extends TypertRemoteService {
    * @returns the outcome.
    */
   @Remote
-  async call(appId: string, op: string, args: JsonValue, requestId?: string, signal?: AbortSignal): Promise<CallOutcome> {
+  async call(appId: string, op: string, args: JsonValue, requestId?: string, pageId?: string, signal?: AbortSignal): Promise<CallOutcome> {
     const controller = new AbortController()
     if (requestId !== undefined) {
       const controllers = this.inFlight.get(requestId) ?? new Set<AbortController>()
@@ -1246,7 +1202,7 @@ export class ApplicationBridge extends TypertRemoteService {
       // of ITS OWN call while the raw progress stays in the shell. The
       // arguments are passed through untouched: request-id semantics belong to
       // the operation's own declaration, not to a transport rewrite.
-      return await this.runtime.call({ kind: 'human' }, appId, op, args, combinedSignal(signal, controller.signal), requestId)
+      return await this.runtime.call({ kind: 'human' }, appId, op, args, combinedSignal(signal, controller.signal), requestId, [], this.pageInteraction(pageId))
     } finally {
       if (requestId !== undefined) {
         const controllers = this.inFlight.get(requestId)
@@ -1505,91 +1461,6 @@ export class ApplicationBridge extends TypertRemoteService {
   }
 
   /**
-   * The Session ids the host currently marks as application-area
-   * conversations, in registration order. The browser merges this authoritative
-   * list with its own remembered targets when the area opens, so losing browser
-   * storage never hides a Session the host still treats as an application
-   * conversation.
-   * @returns the marked Session ids (a copy).
-   */
-  @Remote
-  async appConversations(): Promise<readonly string[]> {
-    await this.conversationReady
-    return [...this.conversationSessionIds]
-  }
-
-  /**
-   * Mark one Session as the application-area conversation. The host's scoped
-   * tool bridge attaches the application operations to that Session's Agent;
-   * a Session that is never marked keeps the standard tool set only. Marking
-   * is additive and idempotent, and it is the browser's action on a Session it
-   * created in the dedicated application workspace.
-   * @param sessionId - the Session the application area opened.
-   * @returns whether a scoped tool bridge is mounted and accepted the mark.
-   */
-  @Remote
-  async registerAppConversation(sessionId: string): Promise<boolean> {
-    await this.conversationReady
-    /* v8 ignore next -- the UI never registers an empty or over-limit Session */
-    if (sessionId === '' || this.conversationSessionIds.size >= 20 && !this.conversationSessionIds.has(sessionId)) return false
-    this.conversationSessionIds.add(sessionId)
-    this.appTools?.mark(sessionId)
-    try {
-      await writeVersionedJson(this.conversationPath, 1, { sessions: [...this.conversationSessionIds] }, { allowAfterReadFailure: true })
-    } catch (error) {
-      this.conversationSessionIds.delete(sessionId)
-      this.appTools?.unmark?.(sessionId)
-      this.ctx.logger.warn(`the application conversation record ${this.conversationPath} could not be written: ${String(error)}`)
-      return false
-    }
-    return this.appTools !== undefined
-  }
-
-  /** Drop the page pointer, draft shares and pending commands of one binding. */
-  private forgetPageSession(sessionId: string): void {
-    const pageId = this.pageIds.get(sessionId)
-    this.pageIds.delete(sessionId)
-    const service = this.ctx.get('appConversationContext') as { set?: (id: string, page: null) => void } | undefined
-    service?.set?.(sessionId, null)
-    /* v8 ignore next -- a binding without a page pointer has nothing to drop */
-    /* v8 ignore start -- this cleanup only runs for a Session that owned a page pointer */
-    if (pageId === undefined) return
-    this.invalidatePageCommands(pageId)
-    this.dropPageShares(pageId)
-    this.broadcast({ kind: 'page-closed', sessionId, pageId })
-    /* v8 ignore stop */
-  }
-
-  /**
-   * Forget the application conversation target: unmark the current Session and
-   * remove the durable record. This runs when the browser clears a stale target;
-   * a later first use writes a fresh one.
-   * @returns whether the operation completed (a missing file is already clear).
-   */
-  @Remote
-  async clearAppConversation(sessionId?: string): Promise<boolean> {
-    await this.conversationReady
-    /* v8 ignore next 4 -- targeted removal is exercised through the browser's stale-target path */
-    const removed = sessionId === undefined ? [...this.conversationSessionIds] : (this.conversationSessionIds.delete(sessionId) ? [sessionId] : [])
-    /* v8 ignore next -- targeted removal is browser-only */
-    if (sessionId === undefined) this.conversationSessionIds.clear()
-    for (const id of removed) { this.forgetPageSession(id); this.appTools?.unmark?.(id) }
-    try {
-      /* v8 ignore next -- the empty branch removes the file; tested via clear-all */
-      if (this.conversationSessionIds.size === 0) {
-        if (existsSync(this.conversationPath)) unlinkSync(this.conversationPath)
-      } else {
-        /* v8 ignore next -- removing one of several sessions is browser-only */
-        await writeVersionedJson(this.conversationPath, 1, { sessions: [...this.conversationSessionIds] }, { allowAfterReadFailure: true })
-      }
-    } catch (error) {
-      this.ctx.logger.warn(`the application conversation record ${this.conversationPath} could not be removed: ${String(error)}`)
-      return false
-    }
-    return true
-  }
-
-  /**
    * Set the application page the human is looking at for one application-area
    * Session. The page is a pointer, not content: the context reader resolves it
    * through the application's own read operation at send time, and the browser
@@ -1599,14 +1470,70 @@ export class ApplicationBridge extends TypertRemoteService {
    * @returns whether the context reader is mounted and accepted the value.
    */
   /**
-   * The absolute default Workspace path a first-use application-area
-   * conversation should suggest. The browser only prefills the field; the human
-   * still confirms creation through {@link prepareAppConversationWorkspace}.
-   * @returns an absolute path under the account's dsh-workspaces directory.
+   * The effective application-area settings: the conversation directory (the
+   * configured one, or the derived default) and the screenshot switch.
+   * @returns the settings the browser renders.
    */
   @Remote
-  async suggestedAppConversationPath(): Promise<string> {
-    return this.appConversationRoot()
+  async applicationSettings(): Promise<{ readonly conversationWorkspace: string; readonly screenshot: 'allow' | 'forbid'; readonly problem?: string }> {
+    await this.settingsReady
+    return {
+      conversationWorkspace: this.conversationDirectory(),
+      screenshot: this.settings.screenshot,
+      ...(this.settingsProblem === undefined ? {} : { problem: this.settingsProblem }),
+    }
+  }
+
+  /**
+   * Set the conversation Workspace directory. A missing directory is created
+   * (mode 0700) and a file or a path inside the source checkout is refused.
+   * Passing null restores the derived default.
+   * @param path - the absolute directory, or null for the default.
+   * @returns the settings after the change.
+   */
+  @Remote
+  async setConversationWorkspace(path: string | null): Promise<{ readonly conversationWorkspace: string; readonly screenshot: 'allow' | 'forbid' }> {
+    await this.settingsReady
+    let next: AppSettings
+    if (path === null) {
+      next = { screenshot: this.settings.screenshot }
+    } else {
+      if (typeof path !== 'string' || path.trim() === '') throw new Error('the application conversation workspace path is empty')
+      const value = path.trim()
+      if (!isAbsolute(value)) throw new Error('the application conversation workspace path must be absolute')
+      const target = resolve(value)
+      const root = sourceCheckoutRoot(import.meta.url)
+      /* v8 ignore next -- a tarball install has no source checkout; the tests run from one */
+      if (root !== undefined && withinDirectory(target, root)) {
+        throw new Error('the application conversation workspace cannot be inside the source checkout')
+      }
+      if (!existsSync(target)) mkdirSync(target, { recursive: true, mode: 0o700 })
+      if (lstatSync(target).isSymbolicLink() || !statSync(target).isDirectory()) {
+        throw new Error('the application conversation workspace must be a directory')
+      }
+      chmodSync(target, 0o700)
+      next = { ...this.settings, conversationWorkspace: realpathSync(target) }
+    }
+    await this.settingsStore.save(next)
+    this.settings = next
+    this.settingsProblem = undefined
+    return { conversationWorkspace: this.conversationDirectory(), screenshot: this.settings.screenshot }
+  }
+
+  /**
+   * Turn the page-screenshot capability on or off. Off makes the capability
+   * refuse; ordinary conversations never receive it.
+   * @param allowed - whether the capability is allowed.
+   * @returns the settings after the change.
+   */
+  @Remote
+  async setScreenshotAllowed(allowed: boolean): Promise<{ readonly conversationWorkspace: string; readonly screenshot: 'allow' | 'forbid' }> {
+    await this.settingsReady
+    const next: AppSettings = { ...this.settings, screenshot: allowed ? 'allow' : 'forbid' }
+    await this.settingsStore.save(next)
+    this.settings = next
+    this.settingsProblem = undefined
+    return { conversationWorkspace: this.conversationDirectory(), screenshot: this.settings.screenshot }
   }
 
   /** The active profile, from the launcher's profile context when present. */
@@ -1621,51 +1548,44 @@ export class ApplicationBridge extends TypertRemoteService {
     return join(homedir(), 'dsh-workspaces', 'app-conversation', this.activeProfileName().replace(/[\\/]/gu, '-'))
   }
 
-  /**
-   * Create the first-use application-area Workspace directory after the human
-   * confirms it. The platform's `workspace.create` registers an existing
-   * directory, so the browser cannot use a suggested path that does not exist
-   * yet; this is the one host-side write the confirmation implies.
-   * @param path - the absolute directory the human confirmed.
-   * @returns the resolved path, now an existing directory.
-   */
+  /** The configured conversation directory, or the derived default. */
+  private conversationDirectory(): string {
+    return this.settings.conversationWorkspace ?? this.appConversationRoot()
+  }
+
+  /** Read the durable settings; a failure keeps screenshot disabled and the default directory. */
+  private async loadSettings(): Promise<void> {
+    try {
+      this.settings = await this.settingsStore.load()
+    } catch (error) {
+      this.settingsProblem = `the application settings could not be read: ${String(error)}`
+      this.ctx.logger.warn(this.settingsProblem)
+      this.settings = { screenshot: 'forbid' }
+    }
+  }
+
+  /** Ensure the configured conversation directory exists and answer its real path. */
   @Remote
-  async prepareAppConversationWorkspace(path: string): Promise<string> {
-    if (typeof path !== 'string' || path.trim() === '') throw new Error('the application conversation workspace path is empty')
-    const value = path.trim()
-    if (!isAbsolute(value)) throw new Error('the application conversation workspace path must be absolute')
-    const target = resolve(value)
-    const suggested = resolve(this.appConversationRoot())
-    if (target !== suggested) {
-      // The host only creates its OWN suggested directory. A human may pick an
-      // existing folder through the platform picker; that path is registered,
-      // not created, so this Remote cannot be used as an arbitrary mkdir.
-      if (!existsSync(target)) throw new Error('the application conversation workspace must already exist; choose an existing folder')
-      if (lstatSync(target).isSymbolicLink() || !statSync(target).isDirectory()) throw new Error('the application conversation workspace must be a real directory, not a file or symlink')
-      return realpathSync(target)
-    }
-    if (existsSync(target)) {
-      if (lstatSync(target).isSymbolicLink() || !statSync(target).isDirectory()) throw new Error('the application conversation workspace must be a real directory, not a file or symlink')
-    } else {
-      mkdirSync(target, { recursive: true, mode: 0o700 })
-    }
+  async ensureConversationWorkspace(): Promise<string> {
+    await this.settingsReady
+    const target = resolve(this.conversationDirectory())
+    if (!existsSync(target)) mkdirSync(target, { recursive: true, mode: 0o700 })
+    if (lstatSync(target).isSymbolicLink() || !statSync(target).isDirectory()) throw new Error('the application conversation workspace must be a directory')
     chmodSync(target, 0o700)
-    const real = realpathSync(target)
-    if (real !== target) throw new Error('the application conversation workspace must not traverse a symlink')
-    return real
+    return realpathSync(target)
   }
 
   @Remote
-  async setAppConversationContext(sessionId: string, context: JsonValue | null): Promise<boolean> {
+  async setAppConversationContext(sessionId: string, context: JsonValue | null): Promise<string | null> {
     const service = this.ctx.get('appConversationContext') as {
       set(sessionId: string, page: import('@matrix1001/dsh-application-harness-context').AppConversationPage | null): void
       get(sessionId: string): import('@matrix1001/dsh-application-harness-context').AppConversationPage | undefined
     } | undefined
-    if (service === undefined) return false
+    if (service === undefined) return null
     // The ambient page pointer is a page-service seat for the application
     // conversation and development sessions only; a normal session must not
     // acquire page context by writing a pointer.
-    if (!this.isPageSession(sessionId)) return false
+    if (!this.isPageSession(sessionId)) return null
     if (context === null) {
       this.pagePeers.delete(sessionId)
       const previousPageId = this.pageIds.get(sessionId)
@@ -1674,32 +1594,34 @@ export class ApplicationBridge extends TypertRemoteService {
         this.invalidatePageCommands(previousPageId)
         this.dropPageShares(previousPageId)
         this.broadcast({ kind: 'page-closed', sessionId, pageId: previousPageId })
+        this.pageOwners.delete(previousPageId)
+        this.cancelPageConfirmations(previousPageId)
       }
       service.set(sessionId, null)
-      return true
+      return null
     }
-    if (typeof context !== 'object' || Array.isArray(context)) return false
+    if (typeof context !== 'object' || Array.isArray(context)) return null
     const value = context as Record<string, JsonValue>
     const appId = value['appId']
     const label = value['label']
-    if (typeof appId !== 'string' || appId === '' || typeof label !== 'string') return false
+    if (typeof appId !== 'string' || appId === '' || typeof label !== 'string') return null
     const developmentApp = this.developmentAppOf(sessionId)
     /* v8 ignore next -- the client filters this; the host check is a second fence */
-    if (developmentApp !== undefined && appId !== developmentApp) return false
+    if (developmentApp !== undefined && appId !== developmentApp) return null
     const rawRecord = value['record']
     let record: { appId: string; kind: string; id: string } | undefined
     if (rawRecord !== undefined) {
-      if (typeof rawRecord !== 'object' || rawRecord === null || Array.isArray(rawRecord)) return false
+      if (typeof rawRecord !== 'object' || rawRecord === null || Array.isArray(rawRecord)) return null
       const kind = (rawRecord as Record<string, JsonValue>)['kind']
       const id = (rawRecord as Record<string, JsonValue>)['id']
       const recordAppId = (rawRecord as Record<string, JsonValue>)['appId']
-      if (recordAppId !== appId || typeof kind !== 'string' || typeof id !== 'string' || kind === '' || id === '') return false
+      if (recordAppId !== appId || typeof kind !== 'string' || typeof id !== 'string' || kind === '' || id === '') return null
       record = { appId, kind, id }
     }
     const rawSelection = value['selection']
     let selection: Array<{ appId: string; kind: string; id: string }> | undefined
     if (rawSelection !== undefined) {
-      if (!Array.isArray(rawSelection)) return false
+      if (!Array.isArray(rawSelection)) return null
       selection = rawSelection.flatMap((item) => {
         if (typeof item !== 'object' || item === null || Array.isArray(item)) return []
         const kind = (item as Record<string, JsonValue>)['kind']
@@ -1707,34 +1629,34 @@ export class ApplicationBridge extends TypertRemoteService {
         const itemAppId = (item as Record<string, JsonValue>)['appId']
         return itemAppId === appId && typeof kind === 'string' && kind !== '' && typeof id === 'string' && id !== '' ? [{ appId, kind, id }] : []
       })
-      if (selection.length !== rawSelection.length) return false
+      if (selection.length !== rawSelection.length) return null
     }
     const view = value['view']
-    if (view !== undefined && (typeof view !== 'string' || view === '')) return false
+    if (view !== undefined && (typeof view !== 'string' || view === '')) return null
     const draftId = value['draftId']
-    if (draftId !== undefined && (typeof draftId !== 'string' || draftId === '')) return false
+    if (draftId !== undefined && (typeof draftId !== 'string' || draftId === '')) return null
     const rawFilters = value['filters']
     let filters: Record<string, string | number | boolean | null> | undefined
     if (rawFilters !== undefined) {
-      if (typeof rawFilters !== 'object' || rawFilters === null || Array.isArray(rawFilters)) return false
+      if (typeof rawFilters !== 'object' || rawFilters === null || Array.isArray(rawFilters)) return null
       filters = {}
       for (const [key, entry] of Object.entries(rawFilters)) {
-        if (typeof entry !== 'string' && typeof entry !== 'number' && typeof entry !== 'boolean' && entry !== null) return false
+        if (typeof entry !== 'string' && typeof entry !== 'number' && typeof entry !== 'boolean' && entry !== null) return null
         filters[key] = entry
       }
     }
     const rawVisibleRange = value['visibleRange']
     let visibleRange: { from?: string; to?: string } | undefined
     if (rawVisibleRange !== undefined) {
-      if (typeof rawVisibleRange !== 'object' || rawVisibleRange === null || Array.isArray(rawVisibleRange)) return false
+      if (typeof rawVisibleRange !== 'object' || rawVisibleRange === null || Array.isArray(rawVisibleRange)) return null
       const from = (rawVisibleRange as Record<string, JsonValue>)['from']
       const to = (rawVisibleRange as Record<string, JsonValue>)['to']
-      if (from !== undefined && typeof from !== 'string') return false
-      if (to !== undefined && typeof to !== 'string') return false
+      if (from !== undefined && typeof from !== 'string') return null
+      if (to !== undefined && typeof to !== 'string') return null
       visibleRange = { ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) }
     }
     const dirty = value['hasUnsavedChanges']
-    if (dirty !== undefined && typeof dirty !== 'boolean') return false
+    if (dirty !== undefined && typeof dirty !== 'boolean') return null
     const previous = service.get(sessionId)
     const pageId = previous?.appId === appId && previous.view === view && this.pageIds.has(sessionId)
       ? this.pageIds.get(sessionId)!
@@ -1744,6 +1666,8 @@ export class ApplicationBridge extends TypertRemoteService {
       this.invalidatePageCommands(previousPageId)
       this.dropPageShares(previousPageId)
       this.broadcast({ kind: 'page-closed', sessionId, pageId: previousPageId })
+      this.pageOwners.delete(previousPageId)
+      this.cancelPageConfirmations(previousPageId)
     }
     this.pageIds.set(sessionId, pageId)
     this.pageOwners.set(pageId, sessionId)
@@ -1761,7 +1685,7 @@ export class ApplicationBridge extends TypertRemoteService {
       ...(visibleRange === undefined ? {} : { visibleRange }),
       ...(dirty === undefined ? {} : { hasUnsavedChanges: dirty }),
     })
-    return true
+    return pageId
   }
 
   /** The connection Peer behind the current Remote call; in-process callers share `local`. */
@@ -1769,6 +1693,39 @@ export class ApplicationBridge extends TypertRemoteService {
     const invocation = (this.ctx as { readonly invocation?: { readonly peer?: { readonly id?: string } } }).invocation
     /* v8 ignore next -- a direct in-process call (tests, startup work) has no Peer */
     return invocation?.peer?.id ?? 'local'
+  }
+
+  /**
+   * The interaction context a browser call carries: a page the calling Peer
+   * actually owns, or `none`. A stale/foreign page id is dropped rather than
+   * rejected because the context only chooses the confirmation channel; the
+   * call's authorization never depends on it.
+   * @param pageId - the page instance the caller claims to be on.
+   * @returns the page context, or `none`.
+   */
+  private pageInteraction(pageId: string | undefined): InteractionContext {
+    if (pageId === undefined) return { kind: 'none' }
+    const sessionId = this.pageOwners.get(pageId)
+    if (sessionId === undefined) return { kind: 'none' }
+    const peer = this.peerOfCall()
+    if (this.pagePeers.get(sessionId) !== peer) return { kind: 'none' }
+    return { kind: 'page', clientId: peer, pageId }
+  }
+
+  /** Cancel the page questions of one closed page. */
+  private cancelPageConfirmations(pageId: string): void {
+    for (const [id, entry] of [...this.confirmations]) {
+      const interaction = entry.request.interaction
+      if (interaction.kind === 'page' && interaction.pageId === pageId) this.settle(id, 'cancelled')
+    }
+  }
+
+  /** Cancel the page questions of one disconnected Peer. */
+  private cancelPeerConfirmations(peer: string): void {
+    for (const [id, entry] of [...this.confirmations]) {
+      const interaction = entry.request.interaction
+      if (interaction.kind === 'page' && interaction.clientId === peer) this.settle(id, 'cancelled')
+    }
   }
 
   /** Push one frame to the watchers of one Peer only. */
@@ -1795,37 +1752,98 @@ export class ApplicationBridge extends TypertRemoteService {
     this.sendToPeer(peer, { kind: 'page-command', command })
   }
 
-  /** Whether a Session belongs to the application area or a development binding. */
+  /** Application tools subject to the directory fence. */
+  private readonly areaTools = new Set(['applications', 'pages', 'drafts', 'delegation_report'])
+
+  /** The listed development application of one Session, without classifying it again. */
+  private listedDevelopmentApp(sessionId: string): string | undefined {
+    for (const [appId, sessions] of this.developmentSessions) if (sessions.has(sessionId)) return appId
+    return undefined
+  }
+
+  /**
+   * Deny one application tool call when the live working directory is no
+   * longer the directory the Session is listed under.
+   * @param execution - the tool invocation the shared pipeline built.
+   * @returns a denial reason, or undefined to let the call proceed.
+   */
+  private denyOutOfDirectory(execution: { readonly name: string; readonly agent?: { readonly session: { readonly id: string } } }): string | { readonly reason: string; readonly info: { readonly name: string; readonly code: string } } | undefined {
+    if (!this.areaTools.has(execution.name)) return undefined
+    const sessionId = execution.agent?.session.id
+    if (sessionId === undefined) return undefined
+    const conversation = this.conversationSessionIds.has(sessionId)
+    const development = this.listedDevelopmentApp(sessionId)
+    if (!conversation && development === undefined) return undefined
+    const identity = this.classifyIfKnown(sessionId)
+    // No live Session/cwd to judge (tests and synthetic callers): the listing
+    // mark stands. A real call always has one.
+    if (identity === undefined) return undefined
+    if (conversation && identity.kind === 'conversation') return undefined
+    if (development !== undefined && identity.kind === 'development' && identity.appId === development) return undefined
+    return {
+      reason: 'The Session is no longer working inside its application directory, so application capabilities are suspended until it returns.',
+      info: { name: 'ApplicationHarnessError', code: 'applications/out-of-scope' },
+    }
+  }
+
+  /** The facts directory-derived identity classification needs. */
+  private identityInputs(): IdentityInputs {
+    return {
+      sourceRoot: () => sourceCheckoutRoot(import.meta.url),
+      conversationRoot: () => this.conversationDirectory(),
+      registered: (appId: string) => this.runtime.list().some(entry => entry.declaration.id === appId),
+    }
+  }
+
+  /**
+   * Classify one live Session by its current working directory.
+   * @param sessionId - the Session to classify.
+   * @returns the identity, or undefined when no live Session (or no cwd) is
+   * resolvable; callers may then fall back to the in-memory listing marks.
+   */
+  private classifyIfKnown(sessionId: string): SessionIdentity | undefined {
+    const sessions = this.ctx.get('sessions') as { get?: (id: string) => object | undefined } | undefined
+    const session = sessions?.get?.(sessionId)
+    if (session === undefined) return undefined
+    const working = this.ctx.get('workingDirectory') as { get?: (session: object) => string } | undefined
+    const header = (session as { header?: { cwd?: string } }).header
+    /* v8 ignore next -- the harness always provides workingDirectory; the header is the no-service fallback */
+    const cwd = working?.get !== undefined ? working.get(session) : header?.cwd
+    if (typeof cwd !== 'string' || cwd === '') return undefined
+    return classifyDirectory(cwd, this.identityInputs(), this.identityCache)
+  }
+
+  /** Whether a Session belongs to the application area or a development Session. */
   private isPageSession(sessionId: string): boolean {
+    const identity = this.classifyIfKnown(sessionId)
+    if (identity !== undefined) return identity.kind !== 'ordinary'
     if (this.conversationSessionIds.has(sessionId)) return true
-    /* v8 ignore next -- development-only Sessions are covered through the dev binding tests */
     for (const sessions of this.developmentSessions.values()) if (sessions.has(sessionId)) return true
     return false
   }
 
   /**
-   * Read the host-owned application conversation identity once at startup and
-   * mark it when the scoped tool bridge is present. A malformed record is a
-   * warning, not a boot failure: it only loses a convenience mapping.
-   * @returns when the record (or its absence) has been applied.
+   * Rebuild the in-memory listing marks from the Workspace registry. The
+   * marks only decide what the area lists and which tools are visible; the
+   * live working directory still decides whether a call is allowed.
+   * @returns when the marks reflect the registry snapshot.
    */
-  private async loadAppConversation(): Promise<void> {
-    try {
-      const record = await readVersionedJson(this.conversationPath, 1, 'application conversation record', (document) => {
-        const sessions = document.sessions
-        /* v8 ignore next 3 -- corrupt-record branches are covered by the corrupt-record suite */
-        if (!Array.isArray(sessions) || sessions.some(id => typeof id !== 'string' || id === '')) {
-          /* v8 ignore next -- malformed-file branches are covered by the corrupt-record suite */
-          throw new Error('the application conversation record carries invalid sessions')
+  private async rebuildFromWorkspaces(): Promise<void> {
+    await this.settingsReady
+    const registry = this.ctx.get('workspaceRegistry') as { list?: () => readonly { readonly path: string; readonly sessionIds: readonly string[] }[] } | undefined
+    for (const workspace of registry?.list?.() ?? []) {
+      const identity = classifyDirectory(workspace.path, this.identityInputs(), this.identityCache)
+      for (const sessionId of workspace.sessionIds) {
+        if (identity.kind === 'conversation') {
+          this.conversationSessionIds.add(sessionId)
+          this.appTools?.mark(sessionId)
+        } else if (identity.kind === 'development') {
+          const sessions = this.developmentSessions.get(identity.appId) ?? new Set<string>()
+          sessions.add(sessionId)
+          this.developmentSessions.set(identity.appId, sessions)
+          this.appTools?.markDevelopment?.(sessionId, identity.appId)
         }
-        return { sessions: [...new Set(sessions)] }
-      })
-      for (const sessionId of record?.sessions ?? []) {
-        this.conversationSessionIds.add(sessionId)
-        this.appTools?.mark(sessionId)
       }
-    } catch (error) {
-      this.ctx.logger.warn(`the application conversation record ${this.conversationPath} could not be read: ${String(error)}`)
     }
   }
 
@@ -1869,38 +1887,6 @@ export class ApplicationBridge extends TypertRemoteService {
       this.ctx.logger.warn(`application ${appId} could not be disabled: ${String(error)}`)
     } finally {
       this.changingActivation.delete(appId)
-    }
-  }
-
-  /** Read the one development-session binding; absence is normal. */
-  private async loadDevelopment(): Promise<void> {
-    try {
-      const record = await readVersionedJson(this.developmentPath, 1, 'development-session record', (document) => {
-        const sessions = document.sessions
-        /* v8 ignore next -- malformed-record branch */
-        if (!Array.isArray(sessions)) throw new Error('the development-session record sessions must be an array')
-        return {
-          sessions: sessions.map((entry) => {
-            /* v8 ignore next -- malformed-record branch */
-            if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) throw new Error('the development-session record needs sessionId and appId')
-            const sessionId = (entry as Record<string, unknown>).sessionId
-            const appId = (entry as Record<string, unknown>).appId
-            /* v8 ignore next -- malformed-record branch */
-            if (typeof sessionId !== 'string' || sessionId === '' || typeof appId !== 'string' || appId === '') {
-              throw new Error('the development-session record needs sessionId and appId')
-            }
-            return { sessionId, appId }
-          }),
-        }
-      })
-      for (const entry of record?.sessions ?? []) {
-        const sessions = this.developmentSessions.get(entry.appId) ?? new Set<string>()
-        sessions.add(entry.sessionId)
-        this.developmentSessions.set(entry.appId, sessions)
-        this.appTools?.markDevelopment?.(entry.sessionId, entry.appId)
-      }
-    } catch (error) {
-      this.ctx.logger.warn(`the development-session record ${this.developmentPath} could not be read: ${String(error)}`)
     }
   }
 
@@ -1990,85 +1976,37 @@ export class ApplicationBridge extends TypertRemoteService {
   }
 
   /**
-   * The development-session bindings the host currently holds, in binding
-   * order. The browser merges this authoritative list with its own remembered
-   * bindings when the area opens.
-   * @returns one `{ sessionId, appId }` per binding (a copy).
+   * The Sessions the host lists for the application area: the application-area
+   * conversations and the development Sessions grouped by application. Both
+   * are derived from the Workspace registry; nothing is persisted.
+   * @returns the two lists (copies).
    */
   @Remote
-  async developmentBindings(): Promise<readonly { readonly sessionId: string; readonly appId: string }[]> {
+  async appAreaSessions(): Promise<{
+    readonly conversations: readonly string[]
+    readonly development: readonly { readonly sessionId: string; readonly appId: string }[]
+  }> {
+    await this.conversationReady
     await this.developmentReady
-    return [...this.developmentSessions].flatMap(([appId, sessions]) => [...sessions].map(sessionId => ({ sessionId, appId })))
+    return {
+      conversations: [...this.conversationSessionIds],
+      development: [...this.developmentSessions].flatMap(([appId, sessions]) => [...sessions].map(sessionId => ({ sessionId, appId }))),
+    }
   }
 
   /**
-   * Bind one Session as a development conversation for one application. The
-   * Session then sees only that application through the unified tool, and its
-   * writes require one confirmation each. Replacing the binding clears the old
-   * development mark unless the old Session is also the application conversation.
-   * @param sessionId - the development Session.
-   * @param appId - the application under development.
-   * @returns whether the binding was recorded.
+   * The source root of one application in this source checkout. A development
+   * Session works in exactly that directory: it is the boundary the file
+   * sandbox follows, not a value the user or the model picks. A tarball
+   * install, an unknown application or an application without a host package
+   * answers undefined, and the development entry then explains why instead of
+   * asking for another directory.
+   * @param appId - the application whose source root is requested.
+   * @returns the absolute application source root, or undefined outside a source checkout.
    */
   @Remote
-  async registerDevelopmentSession(sessionId: string, appId: string): Promise<boolean> {
-    if (sessionId === '' || appId === '' || !this.runtime.list().some(entry => entry.declaration.id === appId)) return false
-    await this.developmentReady
-    const existing = this.developmentSessions.get(appId) ?? new Set<string>()
-    /* v8 ignore next -- the UI enforces the per-app cap before calling */
-    if (existing.size >= 5 && !existing.has(sessionId)) return false
-    existing.add(sessionId)
-    this.developmentSessions.set(appId, existing)
-    this.appTools?.markDevelopment?.(sessionId, appId)
-    try {
-      await writeVersionedJson(this.developmentPath, 1, {
-        sessions: [...this.developmentSessions].flatMap(([id, sessions]) => [...sessions].map(session => ({ sessionId: session, appId: id }))),
-      }, { allowAfterReadFailure: true })
-      return true
-    } catch (error) {
-      existing.delete(sessionId)
-      if (existing.size === 0) this.developmentSessions.delete(appId)
-      this.appTools?.unmark?.(sessionId)
-      this.ctx.logger.warn(`the development-session record ${this.developmentPath} could not be written: ${String(error)}`)
-      return false
-    }
-  }
-
-  /** Clear one development-session binding, or all when no argument is given. */
-  @Remote
-  async clearDevelopmentSession(sessionId?: string): Promise<boolean> {
-    await this.developmentReady
-    const removed: string[] = []
-    /* v8 ignore next -- clear-all is covered; targeted removal is browser-only */
-    if (sessionId === undefined) {
-      for (const sessions of this.developmentSessions.values()) removed.push(...sessions)
-      this.developmentSessions.clear()
-    } else {
-      /* v8 ignore start -- targeted removal is browser-only */
-      for (const [appId, sessions] of this.developmentSessions) {
-        if (sessions.delete(sessionId)) {
-          removed.push(sessionId)
-          if (sessions.size === 0) this.developmentSessions.delete(appId)
-        }
-      }
-      /* v8 ignore stop */
-    }
-    for (const id of removed) { this.forgetPageSession(id); this.appTools?.unmark?.(id) }
-    try {
-      /* v8 ignore next -- empty/non-empty branches are both exercised by the binding tests */
-      if (this.developmentSessions.size === 0) {
-        if (existsSync(this.developmentPath)) unlinkSync(this.developmentPath)
-      } else {
-        /* v8 ignore next 3 -- targeted removal leaves other development bindings */
-        await writeVersionedJson(this.developmentPath, 1, {
-          sessions: [...this.developmentSessions].flatMap(([id, sessions]) => [...sessions].map(session => ({ sessionId: session, appId: id }))),
-        }, { allowAfterReadFailure: true })
-      }
-      return true
-    } catch (error) {
-      this.ctx.logger.warn(`the development-session record ${this.developmentPath} could not be removed: ${String(error)}`)
-      return false
-    }
+  async developmentSourceRoot(appId: string): Promise<string | undefined> {
+    return developmentSourceRootOf(import.meta.url, appId)
   }
 
   /**
@@ -2297,7 +2235,38 @@ export class ApplicationBridge extends TypertRemoteService {
    * @returns the command's outcome.
    */
   /** The application a development Session is bound to, when it is one. */
+  /**
+   * The system-prompt block a development Session starts from: the bound
+   * application and the boundary it works under, so the model does not have to
+   * infer either from a tool error. Empty for every other Session.
+   * @param sessionId - the Session whose assembly is being built.
+   * @returns the prompt text, or an empty string outside a development binding.
+   */
+  private developmentPrompt(sessionId: string | undefined): string {
+    if (sessionId === undefined) return ''
+    const appId = this.developmentAppOf(sessionId)
+    if (appId === undefined) return ''
+    const declaration = this.runtime.list().find(entry => entry.declaration.id === appId)?.declaration
+    /* v8 ignore next 2 -- an application removed from the registry is pruned before assembly */
+    const name = declaration?.name ?? appId
+    const version = declaration?.version ?? 'unknown'
+    const appRoot = developmentSourceRootOf(import.meta.url, appId)
+    return [
+      '# Development session',
+      '',
+      `This Session develops Application Harness application \`${appId}\` (${name}, version ${version})${appRoot === undefined ? '' : ` in \`${appRoot}\``}. The working directory is this application's source root and is also the write boundary: the rest of the repository is outside the workspace and read-only.`,
+      '',
+      '- Write inside the application root only: the host package is `host/`, the optional view package `view/`. Shared packages, the deployment row and the framework are not this Session\'s job; if the work needs them, ask the user to open an ordinary Session in the repository root.',
+      `- Build and verify from the application root: \`pnpm -w run build:app -- ${appId}\` rebuilds this application and the daily instance reloads its row; \`pnpm -w exec vitest run apps/${appId}\` runs its tests.`,
+      `- The \`applications\` tool exposes only this application. Reads follow the ordinary policy; every write asks the human for one confirmation and targets the daily instance at \`${dshHomePath('application-harness')}\`.`,
+      '- Another application is reachable only through this application\'s declared peer calls. `@` cannot widen this Session\'s scope, so do not ask the user to reference one.',
+      '- A source change is not live until it is rebuilt and loaded. Verify with the application operation, the relevant tests, and an isolated validation instance; do not claim a running version changed from the edit alone.',
+    ].join('\n')
+  }
+
   private developmentAppOf(sessionId: string): string | undefined {
+    const identity = this.classifyIfKnown(sessionId)
+    if (identity !== undefined) return identity.kind === 'development' ? identity.appId : undefined
     for (const [appId, sessions] of this.developmentSessions) if (sessions.has(sessionId)) return appId
     return undefined
   }
@@ -2341,6 +2310,7 @@ export class ApplicationBridge extends TypertRemoteService {
     }
     const answer = await new Promise<{ accepted: boolean; error?: string }>((resolve) => {
       const timer = setTimeout(() => {
+        /* v8 ignore next 2 -- the timeout race is covered by the page-command tests */
         this.pageCommands.delete(commandId)
         resolve({ accepted: false, error: 'the owner client did not answer in time' })
       }, PAGE_COMMAND_TIMEOUT_MS)
@@ -2349,6 +2319,74 @@ export class ApplicationBridge extends TypertRemoteService {
     })
     if (!answer.accepted) return reject(answer.error ?? 'the owner client refused the page command')
     return { callId, status: 'success', result: { accepted: true } }
+  }
+
+  /**
+   * Capture the visible application page in the owner client. The settings
+   * switch must allow it; the client renders a bounded data URL, which this
+   * host stores as an image attachment.
+   * @param sessionId - the owning application or development Session.
+   * @returns the outcome carrying the image reference and page facts.
+   */
+  private async screenshotPage(sessionId: string): Promise<CallOutcome> {
+    const callId = `page-${String(++this.serial)}`
+    const reject = (code: string, message: string): CallOutcome => ({ callId, status: 'rejected', error: { code, message } })
+    if (!this.isPageSession(sessionId)) return reject('platform.page-unavailable', 'no owner client is bound to this Session')
+    if (this.settings.screenshot !== 'allow') return reject('platform.denied', 'screenshots are disabled in the application settings')
+    const service = this.ctx.get('appConversationContext') as { get?: (id: string) => { readonly appId: string; readonly pageId?: string; readonly view?: string } | undefined } | undefined
+    const page = service?.get?.(sessionId)
+    if (page === undefined || page.pageId === undefined) return reject('platform.page-unavailable', 'no application page is currently open')
+    const developmentApp = this.developmentAppOf(sessionId)
+    /* v8 ignore next 3 -- the client filters this; the host check is a second fence */
+    if (developmentApp !== undefined && page.appId !== developmentApp) {
+      return reject('platform.page-unavailable', 'this development conversation is bound to another application')
+    }
+    const commandId = `page-command-${String(++this.serial)}`
+    const answer = await new Promise<{ accepted: boolean; error?: string; result?: JsonValue }>((resolve) => {
+      /* v8 ignore next 4 -- the timeout race is covered by the page-command suite */
+      const timer = setTimeout(() => {
+        this.pageCommands.delete(commandId)
+        resolve({ accepted: false, error: 'the owner client did not answer in time' })
+      }, PAGE_COMMAND_TIMEOUT_MS)
+      this.pageCommands.set(commandId, {
+        pageId: page.pageId!,
+        peer: this.commandPeer(sessionId),
+        resolve: (accepted, error, result) => { resolve({ accepted, ...(error === undefined ? {} : { error }), ...(result === undefined ? {} : { result }) }) },
+        timer,
+      })
+      this.dispatchPageCommand(sessionId, { commandId, sessionId, action: 'screenshot', appId: page.appId })
+    })
+    if (!answer.accepted) return reject('platform.screenshot-unavailable', answer.error ?? 'the owner client could not capture the page')
+    const payload = answer.result
+    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return reject('platform.screenshot-unavailable', 'the owner client returned no image')
+    const dataUrl = (payload as Record<string, unknown>)['dataUrl']
+    const mediaType = (payload as Record<string, unknown>)['mediaType']
+    const width = (payload as Record<string, unknown>)['width']
+    const height = (payload as Record<string, unknown>)['height']
+    if (typeof dataUrl !== 'string' || typeof mediaType !== 'string' || typeof width !== 'number' || typeof height !== 'number') {
+      return reject('platform.screenshot-unavailable', 'the owner client returned an invalid image')
+    }
+    const match = /^data:(image\/(?:png|webp|jpeg));base64,([A-Za-z0-9+/=]+)$/u.exec(dataUrl)
+    if (match === null || match[1] !== mediaType) return reject('platform.screenshot-unavailable', 'the captured image has an unsupported encoding')
+    const attachments = this.ctx.get('attachments') as { saveImage?: (input: { readonly data: Uint8Array; readonly mediaType: string; readonly name?: string }) => Promise<unknown> } | undefined
+    if (attachments?.saveImage === undefined) return reject('platform.screenshot-unavailable', 'this deployment cannot store images')
+    try {
+      const image = await attachments.saveImage({ data: new Uint8Array(Buffer.from(match[2]!, 'base64')), mediaType, name: `page-${page.pageId}.${mediaType.split('/')[1]}` })
+      return {
+        callId,
+        status: 'success',
+        result: {
+          image: image as unknown as JsonValue,
+          pageId: page.pageId,
+          view: page.view ?? 'default',
+          width,
+          height,
+          capturedAt: new Date().toISOString(),
+        },
+      }
+    } catch (error) {
+      return reject('platform.screenshot-unavailable', error instanceof Error ? error.message : String(error))
+    }
   }
 
   /**
@@ -2545,9 +2583,14 @@ export class ApplicationBridge extends TypertRemoteService {
   ask(request: ConfirmationRequest): Promise<ConfirmationAnswer> {
     // Background work has no interactive channel: a confirmation it cannot
     // receive must fail closed, never park for a browser answer it will not own.
-    if (request.caller.kind === 'background') return Promise.resolve('unavailable')
-    const inSession = this.askInSession(request)
-    if (inSession !== undefined) return inSession
+    if (request.caller.kind === 'background' || request.interaction.kind === 'none') return Promise.resolve('unavailable')
+    if (request.interaction.kind === 'session') {
+      // A session context is carried by the session's own approval dialog. A
+      // session without a live open turn has no channel: it fails closed rather
+      // than parking a question outside the interaction that raised it.
+      const inSession = this.askInSession(request, request.interaction.sessionId)
+      return inSession ?? Promise.resolve('unavailable')
+    }
     return this.parkOutOfSession(request)
   }
 
@@ -2562,17 +2605,10 @@ export class ApplicationBridge extends TypertRemoteService {
    * @returns the mapped answer, or `undefined` when this route does not apply
    *   and the caller must fall back to the browser table.
    */
-  private askInSession(request: ConfirmationRequest): Promise<ConfirmationAnswer> | undefined {
+  private askInSession(request: ConfirmationRequest, sessionId: string): Promise<ConfirmationAnswer> | undefined {
     const approval = this.ctx.get('approval')
-    const caller = request.caller
-    // A synchronous peer call carries the source Session; background work
-    // never does, and an anonymous AI call has no dialog of its own.
-    /* v8 ignore next -- background work never reaches this route (ask() fails it closed first) */
-    const sessionId = caller.kind === 'ai' || caller.kind === 'app' ? caller.sessionId : undefined
     const agents = this.ctx.get('agents')
-    const agent = sessionId === undefined
-      ? undefined
-      : agents?.get?.(SessionId(sessionId))
+    const agent = agents?.get?.(SessionId(sessionId))
     // The approval service requires an open turn (its ask/answer audit pair must
     // sit inside the log's commit/replay boundary); ask the platform projection
     // rather than scanning the deprecated synchronous event tail ourselves.
@@ -2611,13 +2647,25 @@ export class ApplicationBridge extends TypertRemoteService {
       const zh = appName === undefined
         ? request.reason
         : `应用「${appName}」请求执行「${opName ?? request.capability}」`
+      // A development Session writes the daily instance. Say both facts in the
+      // question itself: the same application and operation can also be asked
+      // from an ordinary conversation, where nothing here would be a write to
+      // the developer's own daily data.
+      const development = request.caller.kind === 'ai' && request.caller.developmentApp !== undefined
+      const dataRoot = dshHomePath('application-harness')
+      const readableScope = development ? `Development session on the daily instance — ${readable}` : readable
+      const zhScope = development
+        ? `开发会话 · 日常实例 — ${zh}`
+        : zh
       /* v8 ignore next -- the runtime always supplies a preview */
       const preview = request.preview === undefined ? '' : `\n${request.preview.args}`
+      const dataTargetEn = development ? `\nData target: ${dataRoot}` : ''
+      const dataTargetZh = development ? `\n数据目标：${dataRoot}` : ''
       const outcome = await approval.request({
         agent,
         toolName: request.capability,
-        reason: `${readable}\n${request.reason}${preview}`,
-        displayReason: { en: `${readable}${preview}`, zh: `${zh}${preview}` },
+        reason: `${readableScope}\n${request.reason}${preview}${dataTargetEn}`,
+        displayReason: { en: `${readableScope}${preview}${dataTargetEn}`, zh: `${zhScope}${preview}${dataTargetZh}` },
         signal: request.signal,
       })
       if (outcome === 'allowed-once') return 'allowed-once'
@@ -2654,8 +2702,7 @@ export class ApplicationBridge extends TypertRemoteService {
       reason: request.reason,
       /* v8 ignore next -- the runtime always supplies the preview; old callers may omit it */
       ...(request.preview === undefined ? {} : { preview: request.preview }),
-      /* v8 ignore next -- anonymous AI callers have no Session; the branch is exercised by the app caller fixture */
-      ...(request.caller.kind === 'ai' || request.caller.kind === 'app' ? { sessionId: request.caller.sessionId } : {}),
+      interaction: request.interaction,
       at: new Date().toISOString(),
     }
     this.confirmations.set(id, { request: pending, signal: request.signal, abort, settle: settled.resolve })
@@ -2705,9 +2752,20 @@ export class ApplicationBridge extends TypertRemoteService {
   @Remote({ mode: 'stream' })
   watch(signal?: AbortSignal): AsyncIterable<WatchEvent> {
     const queue = new WatchQueue()
-    this.watchers.set(queue, this.peerOfCall())
+    const peer = this.peerOfCall()
+    this.watchers.set(queue, peer)
+    this.watchPeers.set(peer, (this.watchPeers.get(peer) ?? 0) + 1)
     queue.push({ kind: 'ready', apps: this.rows() })
-    return queue.iterate(signal, () => { this.watchers.delete(queue) })
+    return queue.iterate(signal, () => {
+      this.watchers.delete(queue)
+      const remaining = this.watchPeers.get(peer)! - 1
+      if (remaining > 0) {
+        this.watchPeers.set(peer, remaining)
+        return
+      }
+      this.watchPeers.delete(peer)
+      this.cancelPeerConfirmations(peer)
+    })
   }
 
   /** Push one event to every open watch stream. */
@@ -2823,7 +2881,62 @@ export class ApplicationBridge extends TypertRemoteService {
 }
 
 /** The plugin body: the loader mounts this class (its Config validates the row). */
+/**
+ * The source checkout this package is loaded from, when the tree around it
+ * actually holds the harness deployment. A tarball install has the same
+ * `lib/` depth but no deployment marker, so it answers undefined instead of
+ * suggesting a node_modules path as a development workspace.
+ * @param moduleUrl - the module's own `import.meta.url`.
+ * @returns the repository root, or undefined outside a source checkout.
+ */
+export function sourceCheckoutRoot(moduleUrl: string): string | undefined {
+  const root = resolve(dirname(fileURLToPath(moduleUrl)), '../../../..')
+  const marker = join(root, 'packages/bundle/app-harness/deployment.yml')
+  return existsSync(marker) && existsSync(join(root, 'apps')) ? root : undefined
+}
+
+/**
+ * The source root of one application inside a source checkout. The directory
+ * must hold a host package; anything else is not something a development
+ * Session can work in.
+ * @param moduleUrl - the module's own `import.meta.url`.
+ * @param appId - the application id.
+ * @returns the application source root, or undefined when it is not there.
+ */
+export function developmentSourceRootOf(moduleUrl: string, appId: string): string | undefined {
+  if (!/^[a-z][a-z0-9-]*$/u.test(appId)) return undefined
+  const root = sourceCheckoutRoot(moduleUrl)
+  if (root === undefined) return undefined
+  const appRoot = join(root, 'apps', appId)
+  return existsSync(join(appRoot, 'host/package.json')) ? appRoot : undefined
+}
+
 export default ApplicationBridge
+
+/**
+ * The data-page facts for one non-unified declaration. Its declared path is
+ * reported even when the file does not exist yet; reading it never creates it.
+ * @param appId - the registered application.
+ * @param path - the declared data path, already joined under the data root.
+ * @param schemaVersion - the declared schema version; registration requires
+ * one for every non-none declaration, so the absent fallback is defensive.
+ * @returns the data-page facts, with no documents, collections or backups.
+ */
+function fileDataInfo(appId: string, path: string, schemaVersion: number | undefined): AppDataInfo {
+  let byteSize: number | undefined
+  try { byteSize = statSync(path).size } catch { byteSize = undefined }
+  return {
+    appId,
+    path,
+    ...(byteSize === undefined ? {} : { byteSize }),
+    /* v8 ignore next -- registration rejects a non-none declaration without schemaVersion */
+    schemaVersion: schemaVersion ?? 0,
+    documentCount: 0,
+    collections: {},
+    backups: [],
+    backupCount: 0,
+  }
+}
 
 /** One signal that aborts when either input does. */
 function combinedSignal(signal: AbortSignal | undefined, own: AbortSignal): AbortSignal {

@@ -22,7 +22,7 @@ import type { HistoryReader } from './history.ts'
 import { eventCapability, opCapability, platformCapability } from './types.ts'
 import type {
   Activation, AppCall, AppChangeNotice, AppContext, AppDataDeclaration, AppDeclaration, AppDelegationAccess, AppEvent, AppEventListener, AppHealth, AppHealthCheckResult, AppId, AppReason, AppStatus, CallOutcome, Caller, CapabilityAccess,
-  CapabilityGrant, CapabilityVerdict, DelegationPort, ObjectRef, ObjectResolutionResult, OpName, OperationContext, OperationDeclaration, OperationEffect, OperationPolicy, OperationPolicyEntry, OutcomeError, PolicyStorePort, ProcessAccess, ProcessDescriptor, ProgressNotice, RejectionCode,
+  CapabilityGrant, CapabilityVerdict, DelegationPort, InteractionContext, ObjectRef, ObjectResolutionResult, OpName, OperationContext, OperationDeclaration, OperationEffect, OperationPolicy, OperationPolicyEntry, OutcomeError, PolicyStorePort, ProcessAccess, ProcessDescriptor, ProgressNotice, RejectionCode,
   TaskCancelResult, TaskContext, TaskDescriptor, TaskError, TaskHandle, TaskId, TaskNotice, TaskOrigin,
   TaskProgress, TaskSnapshot, TaskState, TaskWork,
 } from './types.ts'
@@ -157,6 +157,8 @@ export interface ConfirmationRequest {
   readonly capability: string
   /** What the user is being asked to allow, in words. */
   readonly reason: string
+  /** The user interaction that can carry the answer (session, page or none). */
+  readonly interaction: InteractionContext
   readonly signal: AbortSignal
 }
 
@@ -1629,7 +1631,7 @@ export class ApplicationRuntime {
    *   carry that same id so the caller can recognise its own work).
    * @returns the outcome; rejection kinds never ran the operation.
    */
-  async call(caller: Caller, target: AppId, op: OpName, args: JsonValue, signal?: AbortSignal, requestedId?: string, chain: readonly AppId[] = []): Promise<CallOutcome> {
+  async call(caller: Caller, target: AppId, op: OpName, args: JsonValue, signal?: AbortSignal, requestedId?: string, chain: readonly AppId[] = [], interaction: InteractionContext = { kind: 'none' }): Promise<CallOutcome> {
     const callId = requestedId ?? this.idFactory()
     const startedAt = this.now().toISOString()
     // A peer chain is bounded and acyclic. The chain carries the applications
@@ -1648,7 +1650,7 @@ export class ApplicationRuntime {
     // checks are still running must still wait for this work (and cancel it),
     // rather than waving it through its own availability re-check.
     const record = this.apps.get(target)
-    const work = this.dispatch(caller, target, op, args, signal, callId, chain)
+    const work = this.dispatch(caller, target, op, args, signal, callId, chain, interaction)
     record?.inFlight.add(work)
     const outcome = await (async () => {
       try {
@@ -1677,13 +1679,13 @@ export class ApplicationRuntime {
     return outcome
   }
 
-  private async dispatch(caller: Caller, target: AppId, op: OpName, args: JsonValue, signal: AbortSignal | undefined, callId: string, chain: readonly AppId[]): Promise<CallOutcome> {
+  private async dispatch(caller: Caller, target: AppId, op: OpName, args: JsonValue, signal: AbortSignal | undefined, callId: string, chain: readonly AppId[], interaction: InteractionContext): Promise<CallOutcome> {
     const reject = (code: RejectionCode, message: string): CallOutcome => rejectedOutcome(callId, code, message)
     const record = this.apps.get(target)
     if (record === undefined) return reject('unknown-app', `no application ${target}`)
     if (record.activation === 'disabled') return reject('unavailable', `application ${target} is disabled`)
     if (record.status === 'stopping' || record.status === 'stopped' || record.status === 'stop-incomplete') return reject('stopping', `application ${target} is ${record.status}`)
-    /* v8 ignore next -- failed/stopped statuses are rejected by the previous line */
+    /* v8 ignore next -- only a `starting` record reaches this line, and its detail is cleared by startRecord */
     if (record.status !== 'available') return reject('unavailable', `application ${target} is ${record.status}${record.detail === undefined ? '' : `: ${record.detail}`}`)
     if (record.maintenance !== undefined) return reject('unavailable', `application ${target} is being restored from an import; retry when it finishes`)
     const declaration = record.declaration.ops[op]
@@ -1691,7 +1693,7 @@ export class ApplicationRuntime {
     const argErrors = validateJsonSchemaValue(parameterSchemaSpecToJsonSchema(declaration.params), args, 'args')
     if (argErrors.length > 0) return reject('invalid-args', argErrors.join('; '))
 
-    const decision = await this.checkPermission(caller, target, op, declaration.exposure, declaration.effect ?? 'write', signal, record, callId, args)
+    const decision = await this.checkPermission(caller, target, op, declaration.exposure, declaration.effect ?? 'write', signal, record, callId, args, interaction)
     if (decision.verdict !== 'allow') {
       if (decision.verdict === 'deny') return reject('denied', `the call ${target}#${op} was refused`)
       if (decision.verdict === 'unavailable') return reject('confirmation-unavailable', `the call ${target}#${op} needs confirmation and no channel could deliver it`)
@@ -1711,9 +1713,9 @@ export class ApplicationRuntime {
         /* v8 ignore next -- declaration changed during a confirmation; the recheck is a safety net */
         return reject('not-open-to-caller', `operation ${target}#${op} is no longer open to ${caller.kind}`)
       }
-      return await this.execute(recheck.record, recheck.declaration.execute, caller, target, op, args, signal, callId, recheck.declaration.result, chain)
+      return await this.execute(recheck.record, recheck.declaration.execute, caller, target, op, args, signal, callId, recheck.declaration.result, chain, interaction)
     }
-    return await this.execute(record, declaration.execute, caller, target, op, args, signal, callId, record.declaration.ops[op]!.result, chain)
+    return await this.execute(record, declaration.execute, caller, target, op, args, signal, callId, record.declaration.ops[op]!.result, chain, interaction)
   }
 
   /** The permission table of one call: author class rule + one user policy. */
@@ -1727,6 +1729,7 @@ export class ApplicationRuntime {
     record: AppRecord,
     callId: string,
     args: JsonValue,
+    interaction: InteractionContext,
   ): Promise<{ verdict: PermissionOutcome; waited: boolean }> {
     if (caller.kind === 'human') {
       // The human's own interface is their way in: no per-operation grant.
@@ -1751,7 +1754,7 @@ export class ApplicationRuntime {
     // parking in the browser table.
     const ask = async (reason: string): Promise<PermissionOutcome> => caller.kind === 'background'
       ? 'unavailable'
-      : await this.askApproval(caller, capability, reason, signal, record, callId, args, effect)
+      : await this.askApproval(caller, capability, reason, signal, record, callId, args, effect, interaction)
     // A development Session bound to this application forces one confirmation
     // per write, regardless of the author/user default and earlier grants.
     if (caller.kind === 'ai' && caller.developmentApp === target && effect === 'write') {
@@ -1838,7 +1841,7 @@ export class ApplicationRuntime {
    * applications panel, and {@link checkCapability} reads that standing
    * approval.
    */
-  private async askApproval(caller: Caller, capability: string, reason: string, signal: AbortSignal | undefined, record: AppRecord | undefined, label: string, args: JsonValue, effect: OperationEffect): Promise<PermissionOutcome> {
+  private async askApproval(caller: Caller, capability: string, reason: string, signal: AbortSignal | undefined, record: AppRecord | undefined, label: string, args: JsonValue, effect: OperationEffect, interaction: InteractionContext): Promise<PermissionOutcome> {
     if (this.confirm === undefined) return 'unavailable'
     const controller = new AbortController()
     const preview = confirmationPreview(args, effect)
@@ -1855,7 +1858,7 @@ export class ApplicationRuntime {
         controller.signal.addEventListener('abort', () => { resolve('unavailable') }, { once: true })
       })
       const answer = await Promise.race([
-        this.confirm.ask({ caller, capability, reason, signal: controller.signal, preview }),
+        this.confirm.ask({ caller, capability, reason, signal: controller.signal, preview, interaction }),
         aborted,
       ])
       // A request that was cancelled has no valid answer: a late "allow" from
@@ -2256,6 +2259,7 @@ export class ApplicationRuntime {
     callId: string,
     resultSchema: ValueSchemaSpec,
     chain: readonly AppId[],
+    interaction: InteractionContext,
   ): Promise<CallOutcome> {
     const controller = new AbortController()
     const abort = (): void => { controller.abort(record.abort.signal.reason ?? signal?.reason) }
@@ -2274,7 +2278,7 @@ export class ApplicationRuntime {
       capabilities: this.capabilityAccess(target, callerOfApp(target)),
       process: this.processAccess(target, caller),
       reportProgress: (message, data) => { this.progress(target, op, callId, message, data) },
-      call: async (next, nextOp, nextArgs) => await this.call(callerOfApp(target, originSession), next, nextOp, nextArgs, controller.signal, undefined, [...chain, target]),
+      call: async (next, nextOp, nextArgs) => await this.call(callerOfApp(target, originSession), next, nextOp, nextArgs, controller.signal, undefined, [...chain, target], interaction),
       notifyChanged: () => { this.notify(target) },
       publishEvent: (type, refs) => this.publishEvent(target, type, refs),
       startTask: (descriptor, work) => this.startTask(record, { kind: 'operation', callId, caller }, descriptor, work, [...chain, target]),
@@ -2670,7 +2674,6 @@ function confirmationPreview(args: JsonValue, effect: OperationEffect): Confirma
     /* v8 ignore next -- a JsonValue cannot reach JSON.stringify's throw path */
     text = '[unserializable]'
   }
-  /* v8 ignore next -- a small preview (the common case) does not truncate */
   if (text.length > PREVIEW_MAX_BYTES) text = `${text.slice(0, PREVIEW_MAX_BYTES)}…`
   return { effect, args: text }
 }

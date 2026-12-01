@@ -113,13 +113,14 @@ save: {
 | 位置 | 加什么 | 写错时会怎样 |
 |---|---|---|
 | deployment.yml | 应用行 | `generate-bundle-patch --check` 或 `verify-deployment-descriptor` 报组合不一致 |
-| `client.packages` | 视图包 | `verify-inject-contract` 报 drift；页面不出现时看客户端 boot 日志 |
+| `client.packages` | 视图包 | `verify-deployment-descriptor` 报补丁行与声明不一致；页面不出现时看客户端 boot 日志 |
+| `packages/bundle/app-harness/package.json` | 新应用与视图包的 `dependencies` 行 | `verify-build-role` 报补丁行未声明为该 bundle 的子包 |
 | inject-contract.json | 客户端注入声明 | `verify-inject-contract` 指出具体包与差异 |
 | verify-layer-deps.mjs | 应用与视图的层级清单 | 报 “workspace packages are in no layer” |
 | tsconfig.test-paths.json | 测试按包名导入时的源码映射 | 测试解析失败；不要让测试读到旧的 `lib` |
 | 包依赖与项目引用 | 新增跨包源码依赖时 | `pnpm run typecheck` 报缺少项目引用 |
 
-应用行来自各包 `dsh.appRow`，部署描述决定哪些应用与视图进入组合。改完执行生成器并运行 `--check`，不手改 bundle patch 或 overlay 的生成段。
+应用行来自各包 `dsh.appRow`，部署描述决定哪些应用与视图进入组合，以及应用区呈现它们的默认顺序（`applications` 与 `client.packages` 的书写顺序）。改完执行生成器并运行 `--check`，不手改 bundle patch 或 overlay 的生成段。
 
 ### 2.4 测试、构建与首次运行
 
@@ -161,10 +162,13 @@ pnpm exec vitest run apps/my-app/host/tests/my-app.spec.ts
 pnpm run build:dev
 node scripts/verify-layer-deps.mjs
 node scripts/verify-deployment-descriptor.mjs
+node scripts/verify-build-role.mjs
 node scripts/verify-inject-contract.mjs
 ```
 
 新增包会改变公开 API 集合。构建后审查新增导出，再运行 `node scripts/verify-api-snapshot.mjs --update` 并用不带 `--update` 的命令复核；不要用更新快照掩盖无关接口漂移。
+
+日常实例由 `pnpm start` 启动时默认监听源码检出的 `apps/`：`pnpm run build:app -- <app>` 只重建该应用（host 及其可选视图），HMR 自动重载该应用行，视图改动刷新页面。框架、部署接线和平台变化仍需重启；关闭监听用 `--no-dev-reload`。
 
 在已隔离的开发环境中刷新 profile 并启动：
 
@@ -289,9 +293,18 @@ ops: {
 
 ## 3.4 开发会话
 
-应用区菜单的“开发此应用”会在用户选择的源码工作区中创建一个独立 Session，并在宿主登记为当前应用的开发会话。该 Session 只获得这一应用的操作工具；对绑定应用的写操作逐次确认。源码修改不会自动替换运行版本，构建、隔离验证和候选加载仍按开发流程单独执行。
+应用区菜单的“开发此应用”会在该应用的源码根 `apps/<id>` 中创建一个独立 Session。工作区目录即身份，宿主不再登记；工作区由宿主按应用 id 和源码检出根推导，不可选择：对话框只显示这个位置；从安装包加载的宿主没有源码树，或目录下没有宿主包时，对话框说明原因并禁用创建，不提供路径输入或“浏览…”。已有会话按最近使用排序，同一个应用可以有多个开发会话。一个工作目录只对应一种用途。该 Session 只获得这一应用的操作工具；对绑定应用的写操作逐次确认，确认框会标明“开发会话 · 日常实例”并给出数据目录。
 
-开发会话绑定一个应用，`applications` 工具只作用于该应用；写操作在开发会话中强制逐次确认，读操作仍按普通策略。绑定后 Session 不能通过同一工具直接调用其他应用；应用间的已声明协作链路仍按运行时权限检查。应用区菜单已经提供开发会话入口，`node scripts/new-app.mjs` 提供源码模板，`pnpm run validate:app` 提供隔离验证实例；三者尚未合并成一个向导式入口。
+应用管理 →「应用区设置」集中放应用区自己的设置：网络出口、应用区会话目录和会话截图开关。会话截图默认为允许，关闭后应用区会话和开发会话的 `pages.screenshot` 都返回拒绝；开关不改变普通会话（它没有该能力）。
+
+验证脚本默认在系统临时目录建立隔离实例，单测的 Vite 缓存也指向系统临时目录，不再依赖仓库 `tmp/` 或 `node_modules` 的写权限。
+
+系统提示会说明绑定的应用、工作目录（即应用源码根）和写入边界，不需要在对话里先自我介绍。
+仓库其余位置不在这个工作区内：改共享包、部署行或框架接线不是开发会话的事，需要时在仓库根另开普通会话。刷新页面或重开浏览器后，只要工作目录仍在应用源码根内，会话就保留开发能力。即使还没有应用区会话，右侧 dock 也会直接列出已有的开发 tab。对话框里的“归档”使用平台归档：会话从所有列表隐藏，可在归档里恢复，Session 和工作目录都保留；应用被移除时宿主清理它的列表标记。dock 收起时若有待确认的写操作，应用区状态会提示并可直接打开 dock。
+
+源码修改在构建前不会替换运行版本；日常实例开启开发监听时，`build:app` 之后会重载该应用行，但没有候选晋升或回滚，正式部署仍需重建后重启或重装。
+
+开发会话服务一个应用，`applications` 工具只作用于该应用；写操作在开发会话中强制逐次确认，读操作仍按普通策略。该 Session 不能通过同一工具直接调用其他应用；应用间的已声明协作链路仍按运行时权限检查。应用区菜单已经提供开发会话入口，`node scripts/new-app.mjs` 提供源码模板，`pnpm run validate:app` 提供隔离验证实例；三者维持各自的 CLI/开发会话入口，不合并为向导。候选版本晋升到日常部署需要平台先提供按应用产物与代码更新契约，当前显式部署等于重建后重启或重装 Release。
 
 ### 3.5 显示跨应用引用
 
@@ -376,7 +389,7 @@ const declaration: AppDeclaration = {
 await ctx.process.run({ command: 'git status' }, async () => await runGit(['status']))
 ```
 
-平台记录命令名称并检查 `process` 授权；实际 spawn、终止和取消信号由平台 subprocess 服务执行，超时与输出字节上限由应用适配器施加，声明不是执行级白名单。
+平台记录命令名称并检查 `process` 授权；实际 spawn、终止和取消信号由平台 subprocess 服务执行，超时、输出字节与并发上限由应用适配器施加，声明不是执行级白名单。
 
 默认代理由启动器和平台传输策略统一处理：应用不再解析一份 `HTTP_PROXY` / `NO_PROXY`，`applicationHttp` 沿用平台出口。用户需要另一种应用后端出口时，在「应用管理 → 应用网络代理」设置一次（对全部应用后端生效，模型调用不经过它）；应用代码不读取也不配置代理。模型入口提供单轮调用，应用自己决定发送哪些数据和如何使用结果，不复制平台模型、凭据或会话系统。
 
@@ -391,8 +404,9 @@ await ctx.process.run({ command: 'git status' }, async () => await runGit(['stat
 | 接口 | 页面如何使用 |
 |---|---|
 | `call` / `cancel` / `running` | 调用本应用操作、取消在途请求并阻止重复提交；同时处理返回状态与通信异常 |
+| `applicationName` | 按 id 取已注册应用的本地化显示名，未知返回 `undefined`；只用于展示，不授予该应用的数据、能力或管理页访问 |
 | `onChanged` | 先订阅、再首次读取；收到变化或重连通知后重读，忽略过期响应 |
-| `pageContext.report` | 从 effect 报告当前页面引用，返回清理函数；只传身份和有界上下文，不传正文或草稿 |
+| `pageContext.report` | 从 effect 报告当前页面引用，返回清理函数；只传身份和有界上下文，不传正文或草稿。页面要接收自己的确认弹窗，需在挂载时报告；未报告时确认失败关闭 |
 | `ui` | 保存同一浏览器页面生命周期内的选中项、筛选和临时输入；刷新后的恢复由应用另行负责 |
 | `viewport` / `navigation` | 报告视图滚动状态，处理跨应用导航和离开保护；完整字段见界面契约 |
 | `resolveObject` | 按 `ObjectRef` 调用目标应用声明的解析操作，返回标题/摘要或失败原因（值，不抛异常）：`app.not-found` 表示对象已不存在，其他错误码表示这次无法确认；只做展示，不扩大读取范围 |
@@ -408,15 +422,20 @@ await ctx.process.run({ command: 'git status' }, async () => await runGit(['stat
 
 按 DSH Client 插件规则，生产 client 代码不得 value import `@deepseek-ai/dsh-client-*`（包括 primitives、dockkit、store、settings）；需要平台类型时只使用会被擦除的 `import type`。`check-client-ui-imports` 在 gate 中强制执行这条规则。
 
-- 全屏型业务页面注册 `contentLayout: 'fill'`，文档流页面注册 `flow`；根节点使用 `flex: 1 1 auto` 和 `min-height: 0` 获取真实剩余高度，滚动区放在页面内部，不用 `100vh - 常数` 估算。
+- 全屏型业务页面注册 `contentLayout: 'fill'`，文档流页面注册 `flow`；外壳把整面（含页边）交给 fill 页面，根节点只用 `flex: 1 1 auto` 和 `min-height: 0` 领取高度，滚动区放在页面内部，不用 `100vh - 常数` 估算，也不写负 margin。
+- `flow` 页面的滚动位置由外壳记录；`fill` 页面内部的滚动区用 `useScrollMemory` 按视图/面板 key 记忆，不要自己存位置；记忆只在当前浏览器页面和当前 bundle，不跨刷新。
+- 页面断点用 `@container`：外壳的内容列是唯一的查询容器，页面根不要再声明 `container-type`，也不要用 `@media` 视口断点；页面内固定的菜单、确认框和提示层 portal 到 body，避免被内容列的 containment 锚定。
+- 中档（720–1040）最多两栏（列表 + 详情/编辑器）；第三栏必须收进控件（菜单、筛选下拉），1040 起才恢复三栏。数据型列（例如看板）在中档保持最小列宽并横向滚动，不压成窄栏。
 - 第一行使用共享 `TabBar`，搜索与主动作放入 `tools`。外壳已经提供应用名称和页边，不重复品牌栏或再加一层页面内距。
+- 页内标题不得与当前页签同词：`flow` 页面的 h1 写页面名；`fill` 页面的 h1 留给当前对象（文章、仓库、笔记），视图名由 `TabBar` 表达，列表与视图从 h2 开始。
 - 字号、间距和内容宽度使用共享变量；详情浮层以页面根为定位容器，不遮挡页签和顶栏。具体布局约束见[页面与人机交互](architecture/7-页面与人机交互.md)。
 - 使用 `onChanged` 重读数据时保留草稿；保存时捕获提交版本，成功只清除该版本，不能清除用户在等待期间的新输入。
 - 设置采用明确保存，失败保留输入。`ui` 只能存 JSON 数据；服务、DOM、Promise 和订阅句柄不能放入界面状态。
-- 首次读取失败显示“尚未读取”及原因，不显示成功的空列表；后续读取失败保留已有内容。权限错误按 code 处理，权限动作由应用区页头的状态控件承担，页面只说明尚未读取并指向它；恢复后只重试读取，不重放写操作。局部操作错误留在操作附近，原始 code/message 放在诊断折叠里。
-- 页面级空态使用共享 `EmptyState`（面板内用 `compact`），工具行使用 `Toolbar`，瞬时提示使用 `NoticeLayer`/`BusyBar`，设置页使用 `SettingsLayout`/`SettingsGroup`/`SettingRow`；不要为同一结构再复制一套样式。
+- 首次读取失败显示“尚未读取”及原因，不显示成功的空列表；后续读取失败保留已有内容。首次失败、刷新失败、空数据、筛选无匹配和未授权分开呈现。权限错误按 code 处理，权限动作由应用区页头的状态控件承担，页面只说明尚未读取并指向它；恢复后只重试读取，不重放写操作。局部操作错误留在操作附近，原始 code/message 放在诊断折叠里。
+- 页面级空态使用共享 `EmptyState`（面板内用 `compact`），工具行使用 `Toolbar`，瞬时提示使用 `useNotice` + `NoticeLayer`（自动消失、一条替换一条、可带撤销动作）；`BusyBar` 是壳层/视口级进度条，页面内加载用内联状态，不把它放进页面。设置页使用 `SettingsLayout`/`SettingsGroup`/`SettingRow`；不要为同一结构再复制一套样式。
 - 需要确认的动作和未保存离开守卫使用 `useConfirm`（Promise 语义，返回是否继续）；不要再调用 `window.confirm`/`window.prompt`。
 - 提示使用共享浮层，表单校验留在字段旁；页签、弹框和菜单提供键盘操作、焦点恢复与稳定的 `data-*` 测试锚点。
+- 需要取消的调用要自己 mint `requestId` 并传给 `call`；chrome 的 `usePendingCalls` 负责 keyed 在途、requestId 和 `cancel`，页面不要再复制一套定时器/锁。壳层 dock 或管理页覆盖时页面 surface 在 `inert` 子树里；页面级 Esc 用 `usePageEscape`，让弹窗、菜单和输入框先处理。
 
 完整编辑示例见[笔记页面](../apps/notes/view/src/client/NotesView.tsx)，客户端用例见[笔记视图测试](../apps/notes/view/tests/NotesView.client.spec.tsx)。
 
@@ -465,12 +484,17 @@ calls: [{ app: 'notes', ops: ['create'] }],
 先用 `pnpm run build:dev` 构建当前工作区，再用隔离实例验证候选，不读写日常 `DSH_HOME`、profile、工作区和端口：
 
 ```sh
-pnpm run validate:app -- --app notes
+pnpm run validate:app --app notes
 # 指定端口、保留临时世界
-pnpm run validate:app -- --app notes --port 3200 --keep
+pnpm run validate:app --app notes --port 3200 --keep
+# 只核对参数、部署声明与构建产物：不建隔离世界、不启动实例
+pnpm run validate:app --app notes --check
 ```
 
-脚本在 `tmp/validation-<app>/` 下建立一次性 `HOME`、`DSH_HOME`、`application-harness` profile 和工作区，启动安装线的 `@deepseek-ai/dsh`（`node_modules/@deepseek-ai/dsh/lib/bin.js`），打印带 token 的 URL；退出时默认删除临时世界，`--keep` 保留。它验证的是当前构建产物，不会把候选应用到日常部署；正式升级仍是显式部署动作。
+脚本在系统临时目录的 `dsh-app-validation/validation-<app>/` 下建立一次性 `HOME`、`DSH_HOME`、`application-harness` profile 和工作区。
+然后启动安装线的 `@deepseek-ai/dsh`（`node_modules/@deepseek-ai/dsh/lib/bin.js`），打印带 token 的 URL；退出时默认删除临时世界，`--keep` 保留。启动前会核对构建产物：宿主入口缺失，或带视图的应用缺少视图入口时直接拒绝并提示先运行 `pnpm run build:dev`。它验证的是当前构建产物，不会把候选应用到日常部署；正式升级仍是显式部署动作。
+
+`--check` 只做参数、`deployment.yml` 声明与构建产物三项检查：通过时打印候选应用名和已核对的产物路径并以 0 退出，不创建临时世界、不启动实例；任一项失败仍以 2 退出。构建后想先确认产物齐全、或只想核对发布前后的同一份产物时用它，不必付出一次完整启动。
 
 ### 8.3 常见接入问题
 
@@ -482,7 +506,7 @@ pnpm run validate:app -- --app notes --port 3200 --keep
 | 应用一直不可用 | `start` 是否结束、依赖是否注入、是否在启动时等待尚未授权的业务读取 |
 | 缺少能力 | `capability-undeclared` 修正声明；`capability-not-approved` 由用户去权限页授权，应用不能自行授权 |
 | AI 看不到操作 | 检查开放规则、读写语义、当前是否为应用区会话；普通会话还要求先引用应用 |
-| 修改源码后行为不变 | 重建 host/client，检查实际加载产物；客户端刷新，host 按 HMR 重组条件加载或重启 |
+| 修改源码后行为不变 | 应用改动：`pnpm run build:app -- <app>` 后等待 HMR 重载，视图刷新页面；框架/接线改动：重建并重启，检查实际加载产物 |
 | 测试通过但运行失败 | 检查是否测了旧构建、部署是否遗漏能力，以及安装的 DSH 平台线是否与声明版本一致 |
 
 会话确认、非 owner Peer、真实外部动作、真实缩放和读屏的验收边界见[实现细节与验收的验收边界](architecture/11-实现与验收.md#6-验收边界)。验证结论在对话或提交说明中报告，不写成指南里的永久“已通过”声明。

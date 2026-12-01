@@ -9,7 +9,7 @@
  */
 import { useEffect, useState, type ReactNode } from 'react'
 import { Button } from '@matrix1001/dsh-application-harness-client-chrome'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { AppInfo, CallOutcome, JsonValue, OpParamSchema } from '@matrix1001/dsh-application-harness-host-bridge/client'
 import { describeError } from './shell.ts'
 import { CallOutcomeView } from './CallOutcomeView.tsx'

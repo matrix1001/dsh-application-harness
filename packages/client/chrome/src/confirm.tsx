@@ -1,10 +1,13 @@
 /**
  * The shared promise-based confirmation layer for destructive actions and
- * unsaved-work leave guards. It is rendered by the page that owns the decision,
- * so it stays inside the application surface without a portal.
+ * unsaved-work leave guards. The page owns the decision, but the backdrop is
+ * viewport-anchored: the application page column is a query container, so a
+ * fixed child would anchor to that column instead of the viewport. The dialog
+ * therefore portals to the body (the page still renders the element).
  * @module
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { ReactNode } from 'react'
 import css from './confirm.module.css'
 import { useModalFocus } from './modal-focus.ts'
@@ -51,7 +54,7 @@ export function useConfirm(): ConfirmController {
   useEffect(() => () => { resolver.current?.(false) }, [])
   useModalFocus(request !== undefined, panelRef, () => { settle(false) }, cancelRef)
 
-  const dialog = request === undefined ? null : (
+  const dialog = request === undefined ? null : createPortal(
     <div
       className={css.backdrop}
       data-confirm-backdrop
@@ -82,7 +85,8 @@ export function useConfirm(): ConfirmController {
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 
   return { confirm, dialog }

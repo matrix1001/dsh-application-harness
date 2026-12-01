@@ -119,8 +119,9 @@ export interface MarkdownOptions {
   classes?: MarkdownClassNames
   /**
    * Render one fenced code block. Omitted keeps the built-in `<pre><code>`;
-   * a client that links the platform primitives passes `FenceCodeBlock` here
-   * to gain syntax highlighting, diff coloring and the copy control.
+   * a client that wants the local copy control passes `FenceCodeBlock` here.
+   * Syntax highlighting is not part of this package: the renderer emits the
+   * language as `data-lang` and leaves highlighting to the consumer.
    */
   renderCodeBlock?: (block: { readonly lang?: string | undefined; readonly code: string }) => ReactNode
 }

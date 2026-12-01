@@ -36,7 +36,8 @@
 }
 
 .caption {
-  color: var(--dsw-alias-label-tertiary);
+  /* Metadata is body copy here: the tertiary label sits below AA on the base. */
+  color: var(--dsw-alias-label-secondary);
   font-size: var(--app-font-caption, 11px);
   line-height: var(--app-line-normal);
 }
@@ -144,7 +145,7 @@
   line-height: var(--app-line-normal);
   font-weight: 500;
   white-space: nowrap;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
   cursor: pointer;
 }
 
@@ -329,7 +330,7 @@
 
 .emptyStateBody {
   margin: 0;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
   font-size: var(--app-font-meta, 12px);
   line-height: var(--app-line-normal);
 }
@@ -348,7 +349,7 @@
 }
 
 .fieldLabel {
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
   font-size: var(--app-font-caption, 11px);
   line-height: var(--app-line-normal);
 }
@@ -358,7 +359,7 @@
 }
 
 .fieldHint {
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
   font-size: var(--app-font-caption, 11px);
   line-height: var(--app-line-normal);
 }
@@ -382,4 +383,13 @@
 
 .toolbarStart {
   align-items: flex-start;
+}
+
+/* A phone-width viewport: the world-view tab keeps the 44px touch floor. The
+   padding box is the target, so the ring measures 44 including its padding. */
+@media (max-width: 720px) {
+  .tab {
+    box-sizing: border-box;
+    min-height: var(--app-row-touch);
+  }
 }

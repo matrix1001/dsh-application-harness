@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { InputTriggerCandidate, InputTriggerSource } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { AppInfo, AppStatus } from '@matrix1001/dsh-application-harness-host-bridge/client'
 import { createApplicationSource, APPLICATION_SOURCE_NAME } from '../src/client/application-source.ts'
 import type { ApplicationsState } from '../src/client/shell.ts'

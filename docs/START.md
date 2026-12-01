@@ -10,7 +10,7 @@
 |---|---|---|
 | Node.js | `^24.22.3 || >=26.13.1`（见 [.nvmrc](../.nvmrc)） | `node -v` |
 | pnpm | `11.22.0`（见 `packageManager`） | `pnpm -v` |
-| DSH 平台包 | npm 最新发布版本（当前 `0.2.3-alpha.2`），由 `node scripts/deps.mjs` 安装 | `node scripts/platform-line.mjs --check` |
+| DSH 平台包 | npm 最新发布版本（当前 `0.2.3-alpha.3`），由 `node scripts/deps.mjs` 安装 | `node scripts/platform-line.mjs --check` |
 
 不需要全局安装 `dsh`：`pnpm start` 运行的是 `node_modules` 里安装的那一版 dsh。`setup --launch` 已废弃。
 
@@ -35,16 +35,17 @@ pnpm start               # preflight 后启动，默认打开 http://127.0.0.1:3
 |---|---|---|
 | `node scripts/deps.mjs` | `pnpm install` 加工作区本地 store | 拉取代码后、依赖变化后 |
 | `node scripts/setup.mjs` | 构建工作区，写入 profile 的 `file:` 链接并安装其依赖 | 第一次、包结构变化后 |
-| `pnpm start` | 解析运行来源与工作区，检查客户端产物，再启动 dsh | 日常启动 |
+| `pnpm start` | 解析运行来源与工作区，检查客户端产物，再启动 dsh；默认监听 `apps/` | 日常启动与应用开发 |
 | `pnpm dev` | 构建、启动、监听源码变化并串行重建 | 持续开发；client 改动刷新浏览器，host 改动重启 dev |
-| `pnpm start --build` | 先构建再启动，跳过手动 build | 改了源码但不想开 watch |
+| `pnpm run build:app -- notes` | 只重建一个应用（host 及可选视图） | 日常实例运行时改应用，HMR 自动重载 |
+| `pnpm start --build` | 先构建再启动，跳过手动 build | 框架或接线改动后 |
 | `pnpm start --no-setup` | profile 缺失时直接失败，不自动补建 | 验证“全新环境”行为 |
 
-参数原样转给 dsh 时放在 `--` 后面，例如 `pnpm start -- --no-open --port 3200`。`--hmr` 是实验性的宿主 HMR，不作为稳定契约。
+参数原样转给 dsh 时放在 `--` 后面，例如 `pnpm start -- --no-open --port 3200`。`pnpm start` 默认监听源码检出的 `apps/`：应用 host/view 改动用 `build:app` 重建后自动重载应用行，视图改动刷新页面；框架、bundle 接线和平台变化仍需重建并重启。`--hmr` 是实验性的宿主 HMR，不作为稳定契约。
 
 ## 4. 平台版本
 
-本仓只依赖 npm 已发布的 DSH 版本（当前 `0.2.3-alpha.2`，记在[部署声明](../packages/bundle/app-harness/deployment.yml)的 `platform.declaredLine`）：
+本仓只依赖 npm 已发布的 DSH 版本（当前 `0.2.3-alpha.3`，记在[部署声明](../packages/bundle/app-harness/deployment.yml)的 `platform.declaredLine`）：
 
 - `node scripts/deps.mjs` 把平台包装进 `node_modules`；类型、Typert generator、运行时和测试源码都来自这一份安装，不需要 checkout，也不需要全局 `dsh`。
 - 新版本发布后用 `node scripts/platform-line.mjs --set <version>` 升级：校验该版本（含直接依赖的平台包）已发布、改写 pins/engines/mirror、安装、刷新 Typert 壳和 `.platform-src` 测试夹具；随后按 `pnpm run typecheck` / `pnpm run test` 的失败适配。

@@ -13,6 +13,9 @@
     },
     {
       "path": "../../../packages/application/store"
+    },
+    {
+      "path": "../../../packages/application/host-bridge"
     }
   ]
 }

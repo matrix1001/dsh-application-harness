@@ -9,10 +9,10 @@
  * @module @matrix1001/dsh-application-harness-client-applications/client/dock
  */
 
-import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
+import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots/client'
 
 /** What kind of Session a dock tab shows. */
-export type DockTabKind = 'app-conversation' | 'development' | 'normal'
+export type DockTabKind = 'app-conversation' | 'development'
 
 /** One Session the application-area dock should show. */
 export interface DockRequest {

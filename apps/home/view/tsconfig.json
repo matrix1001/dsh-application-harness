@@ -10,6 +10,12 @@
   "references": [
     {
       "path": "../../../packages/client/applications"
+    },
+    {
+      "path": "../../../packages/client/chrome"
+    },
+    {
+      "path": "../../../packages/application/host-bridge"
     }
   ]
 }

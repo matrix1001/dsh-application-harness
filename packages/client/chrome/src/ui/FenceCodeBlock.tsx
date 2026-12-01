@@ -9,7 +9,7 @@ export interface FenceCodeBlockProps {
   readonly labels: { readonly copyLabel: string; readonly copiedLabel: string }
 }
 
-export function FenceCodeBlock({ code, labels }: FenceCodeBlockProps) {
+export function FenceCodeBlock({ lang, code, labels }: FenceCodeBlockProps) {
   const [copied, setCopied] = useState(false)
   const copy = (): void => {
     void navigator.clipboard?.writeText(code).then(() => {
@@ -19,7 +19,7 @@ export function FenceCodeBlock({ code, labels }: FenceCodeBlockProps) {
   }
   return (
     <div className={css.fence}>
-      <pre><code>{code}</code></pre>
+      <pre data-lang={lang}><code>{code}</code></pre>
       <button type="button" className={css.fenceCopy} onClick={copy}>{copied ? labels.copiedLabel : labels.copyLabel}</button>
     </div>
   )

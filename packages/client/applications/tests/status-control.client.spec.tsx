@@ -11,7 +11,7 @@
 import { createElement } from 'react'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { StatusControl } from '../src/client/StatusControl.tsx'
 import type { AreaNotice } from '../src/client/notices.ts'
 

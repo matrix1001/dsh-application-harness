@@ -19,10 +19,10 @@
  */
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
-import { EmptyState, TabBar, useUiChoice, useUiField } from '@matrix1001/dsh-application-harness-client-chrome'
+import { EmptyState, NoticeLayer, TabBar, useNotice, usePageEscape, useUiChoice, useUiField, useViewportReport } from '@matrix1001/dsh-application-harness-client-chrome'
 import type { ApplicationViewProps } from '@matrix1001/dsh-application-harness-client-applications/client'
 import type { JsonValue } from '@matrix1001/dsh-application-harness-host-bridge/client'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { Menu, MenuItemButton } from '@matrix1001/dsh-application-harness-client-chrome'
 import css from './GitBrowserView.module.css'
@@ -81,6 +81,9 @@ const LOG_PAGE_SIZE = 50
 /** The host's hard cap on one `log` page (`MAX_LOG_LIMIT` in the host's git module). */
 const LOG_PAGE_MAX = 100
 
+/** The most working-tree rows rendered at once; the filter narrows the rest. */
+const STATUS_RENDER_LIMIT = 400
+
 /**
  * What the one page-level banner reports failed. An open/status failure has no
  * content behind it and must survive navigation; a detail failure belongs to
@@ -106,6 +109,8 @@ const GROUP_LABEL: Record<WorktreeGroup, GitBrowserKey> = {
 interface RequestResult {
   value?: unknown
   failure?: FailureInfo
+  /** The human (or a stop) cancelled the read; it is not a failure to report. */
+  cancelled?: boolean
 }
 
 /**
@@ -128,7 +133,9 @@ export function GitBrowserPage({ locale, ...props }: GitBrowserPageProps) {
  * @param props - the shell's call face and the bound translator.
  * @returns the page chrome and the workbench body.
  */
-export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewProps) {
+export function GitBrowserView({ call, cancel, ui, pageContext, viewport, t, openManagement }: GitBrowserViewProps) {
+  // A page instance id is what lets a peer confirmation appear in this page.
+  useEffect(() => pageContext.report({ label: t('app.name') }), [pageContext, t])
   const callRef = useRef(call)
   callRef.current = call
 
@@ -137,6 +144,7 @@ export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewPr
   const [fileName, setFileName] = useUiField<string>(ui, 'file', '', (value): value is string => typeof value === 'string')
   const [fileSide, setFileSide] = useUiChoice<'staged' | 'unstaged'>(ui, 'side', ['staged', 'unstaged'], 'unstaged')
   const [commitId, setCommitId] = useUiField<string>(ui, 'commit', '', (value): value is string => typeof value === 'string')
+  const [fileFilter, setFileFilter] = useUiField<string>(ui, 'fileFilter', '', (value): value is string => typeof value === 'string')
   const [recent, setRecent] = useState<string[]>(() => readRecentRepos())
   const [recentOpen, setRecentOpen] = useState(false)
   const [openFormOpen, setOpenFormOpen] = useState(true)
@@ -153,21 +161,40 @@ export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewPr
   const [diffError, setDiffError] = useState<string>()
   const [showError, setShowError] = useState<string>()
   const [restoreNote, setRestoreNote] = useState<string>()
+  useViewportReport(viewport, `git:${tab}:${status?.root ?? ''}`, status !== undefined)
+  const { notice, notify } = useNotice()
   const restored = useRef(false)
+  /** Latest file/commit detail read; an older answer is dropped. */
+  const detailSeq = useRef(0)
+  /** The call id of the read in flight, for the cancel control. */
+  const activeRequest = useRef<string | undefined>(undefined)
+  const requestSeq = useRef(0)
   const backRef = useRef<HTMLButtonElement>(null)
-  const focusPathRef = useRef<string>()
-  const focusHashRef = useRef<string>()
+  const rootRef = useRef<HTMLDivElement>(null)
+  const focusPathRef = useRef<string | undefined>(undefined)
+  const focusHashRef = useRef<string | undefined>(undefined)
   const detailWasOpen = useRef(false)
 
   /** Run one op through the shell's one call face; a transport rejection is a failure too. */
   const request = async (op: string, args: Record<string, unknown>): Promise<RequestResult> => {
+    const id = `git-${String(++requestSeq.current)}`
+    activeRequest.current = id
     try {
-      const outcome = await callRef.current(op, args as JsonValue)
+      const outcome = await callRef.current(op, args as JsonValue, id)
+      if (outcome.status === 'cancelled') return { cancelled: true }
       if (outcome.status === 'success') return { value: outcome.result }
       return { failure: failureOf(outcome, t('view.cancelled')) }
     } catch (error) {
       return { failure: { message: messageOfError(error) } }
+    } finally {
+      if (activeRequest.current === id) activeRequest.current = undefined
     }
+  }
+
+  /** Ask the host to stop the repository read in flight. */
+  const cancelRead = (): void => {
+    const id = activeRequest.current
+    if (id !== undefined) cancel(id)
   }
 
   /**
@@ -189,6 +216,8 @@ export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewPr
   const openRepo = async (rawPath: string, preserveSelection = false): Promise<void> => {
     const target = rawPath.trim()
     if (target === '') return
+    // A new repository read invalidates any detail answer still in flight.
+    detailSeq.current += 1
     // A refresh keeps the workbench on screen while it re-reads; only opening a
     // different repository may clear the previous one. A failed refresh must not
     // turn a readable workbench into an empty page.
@@ -212,6 +241,7 @@ export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewPr
       setRestoreNote(undefined)
     }
     const statusResult = await request('status', { path: target })
+    if (statusResult.cancelled === true) { setBusy(undefined); return }
     const statusFace = statusResult.failure === undefined ? statusOf(statusResult.value) : undefined
     if (statusFace === undefined) {
       showPageFailure(statusResult.failure ?? { message: t('view.malformed') })
@@ -223,6 +253,7 @@ export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewPr
     setOpenFormOpen(false)
     setRecent(rememberRepo(statusFace.root))
     const logResult = await request('log', { path: statusFace.root, limit: refreshing ? logLimit : LOG_PAGE_SIZE })
+    if (logResult.cancelled === true) { setBusy(undefined); return }
     const logFace = logResult.failure === undefined ? logOf(logResult.value) : undefined
     if (logFace === undefined) {
       // The repository header (and any rows read before a refresh) is still
@@ -244,6 +275,7 @@ export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewPr
     const next = Math.min(logLimit + LOG_PAGE_SIZE, LOG_PAGE_MAX)
     setBusy('open')
     const result = await request('log', { path: status.root, limit: next })
+    if (result.cancelled === true) { setBusy(undefined); return }
     setBusy(undefined)
     if (result.failure !== undefined) { setLogError(result.failure.message); return }
     const face = logOf(result.value)
@@ -276,6 +308,16 @@ export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewPr
     void openRepo(status?.root ?? path, true)
   }
 
+  /** Copy the full hash and confirm it in the shared notice layer. */
+  const copyHash = async (hash: string): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(hash)
+      notify({ text: t('view.commit.copied'), anchor: { 'data-git-notice': '' } })
+    } catch {
+      notify({ text: t('view.commit.copyFailed'), anchor: { 'data-git-notice': '' } })
+    }
+  }
+
   /** Select the history / working-tree page. */
   const selectTab = (id: string): void => {
     const next: TabId = id === 'history' ? 'history' : 'worktree'
@@ -290,6 +332,7 @@ export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewPr
 
   /** Read one file's patch and show it in the detail pane. */
   const selectFile = async (file: StatusFile, root: string): Promise<void> => {
+    const seq = ++detailSeq.current
     setSelection(file)
     setFileName(file.path)
     setFileSide(file.staged ? 'staged' : 'unstaged')
@@ -297,7 +340,9 @@ export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewPr
     setDiffError(undefined)
     setBusy('diff')
     const result = await request('diff', { path: root, file: file.path, staged: file.staged })
+    if (seq !== detailSeq.current) return
     setBusy(undefined)
+    if (result.cancelled === true) return
     if (result.failure !== undefined) {
       setDiffError(result.failure.message)
       return
@@ -312,13 +357,16 @@ export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewPr
 
   /** Read one commit's detail and show it in the detail pane. */
   const selectCommit = async (hash: string, root: string): Promise<void> => {
+    const seq = ++detailSeq.current
     setCommitHash(hash)
     setCommitId(hash)
     setShow(undefined)
     setShowError(undefined)
     setBusy('show')
     const result = await request('show', { path: root, rev: hash })
+    if (seq !== detailSeq.current) return
     setBusy(undefined)
+    if (result.cancelled === true) return
     if (result.failure !== undefined) {
       setShowError(result.failure.message)
       return
@@ -349,7 +397,12 @@ export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewPr
     }
   }
 
-  const sections = groupFiles(status?.files ?? [])
+  const normalFilter = fileFilter.trim().toLowerCase()
+  const filteredFiles = (status?.files ?? []).filter(file => normalFilter === ''
+    || file.path.toLowerCase().includes(normalFilter)
+    || (file.oldPath?.toLowerCase().includes(normalFilter) ?? false))
+  const shownFiles = filteredFiles.slice(0, STATUS_RENDER_LIMIT)
+  const sections = groupFiles(shownFiles)
   // The shell's per-application UI state is the page's memory across app
   // switches: reopen the repository, then the file/commit the human left on.
   useEffect(() => {
@@ -401,16 +454,7 @@ export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewPr
     row?.focus()
   }, [detailOpen, tab])
 
-  useEffect(() => {
-    if (!detailOpen) return undefined
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      goBackRef.current()
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => { document.removeEventListener('keydown', onKeyDown) }
-  }, [detailOpen])
+  usePageEscape(detailOpen, rootRef, () => { goBackRef.current() })
   const patchLines = diff === undefined ? [] : parsePatch(diff.patch)
   const stats = patchStats(patchLines)
   const tabs = [
@@ -422,7 +466,7 @@ export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewPr
     : { kind: errorKindOf(failure.info.code), info: failure.info }
 
   return (
-    <div className={css.view} data-git-browser>
+    <div ref={rootRef} className={css.view} data-git-browser>
       {status === undefined || openFormOpen ? <header className={css.topbar} data-git-topbar>
         <form className={css.openForm} onSubmit={submitPath} data-git-open-form>
           <input
@@ -434,7 +478,7 @@ export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewPr
             onChange={(event) => { setPath(event.target.value) }}
             data-git-path-input
           />
-          <button type="submit" className={css.openBtn} disabled={busy !== undefined} data-git-open>
+          <button type="submit" className={css.openBtn} disabled={busy === 'open'} data-git-open>
             {busy === 'open' ? t('view.opening') : t('view.open')}
           </button>
         </form>
@@ -444,6 +488,7 @@ export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewPr
             <Menu
               open={recentOpen}
               align="end"
+              portal
               listClassName={css.recentList}
               onClose={() => { setRecentOpen(false) }}
               anchor={(
@@ -462,7 +507,8 @@ export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewPr
                 ))}
             </Menu>
           </div>
-          <button type="button" className={css.actionBtn} onClick={refresh} disabled={busy !== undefined} data-git-refresh>{busy === 'open' ? t('view.opening') : t('view.refresh')}</button>
+          <button type="button" className={css.actionBtn} onClick={refresh} disabled={busy === 'open'} data-git-refresh>{busy === 'open' ? t('view.opening') : t('view.refresh')}</button>
+          {busy === 'open' ? <button type="button" className={css.actionBtn} onClick={cancelRead} data-git-cancel>{t('view.cancel')}</button> : null}
         </div>
       </header> : null}
 
@@ -497,14 +543,15 @@ export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewPr
           <header className={css.repoHead} data-git-repo>
             <div className={css.repoMain}>
               <div className={css.repoName}>
-                <span className={css.repoNameText} data-git-repo-name title={status.root}>{repoNameOf(status.root)}</span>
+                <h1 className={css.repoNameText} data-git-repo-name title={status.root}>{repoNameOf(status.root)}</h1>
                 <span className={css.branchPill} data-git-branch title={status.branch ?? t('view.repo.detached')}>{status.branch ?? t('view.repo.detached')}</span>
                 <span className={css.repoPath} data-git-root title={status.root}>{status.root}</span>
               </div>
             </div>
             <div className={css.repoMeta}>
               <button type="button" className={css.actionBtn} onClick={() => { setOpenFormOpen(true) }} data-git-change-repo>{t('view.changeRepo')}</button>
-              {openFormOpen ? null : <button type="button" className={css.actionBtn} onClick={refresh} disabled={busy !== undefined} data-git-refresh>{busy === 'open' ? t('view.opening') : t('view.refresh')}</button>}
+              {openFormOpen ? null : <button type="button" className={css.actionBtn} onClick={refresh} disabled={busy === 'open'} data-git-refresh>{busy === 'open' ? t('view.opening') : t('view.refresh')}</button>}
+              {openFormOpen || busy !== 'open' ? null : <button type="button" className={css.actionBtn} onClick={cancelRead} data-git-cancel>{t('view.cancel')}</button>}
               {status.upstream === null ? null : <span className={css.pill} data-git-upstream>{t('view.repo.upstream', { upstream: status.upstream })}</span>}
               {status.upstream === null ? null : <span className={css.pill}>{t('view.repo.aheadBehind', { ahead: status.ahead, behind: status.behind })}</span>}
               <span
@@ -533,12 +580,27 @@ export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewPr
               {tab === 'worktree' ? (
                 <>
                   <div className={css.listHead} data-git-list-head>
-                    <span>{t('view.worktree.total', { count: status.files.length })}</span>
+                    <span>{t('view.worktree.total', { count: filteredFiles.length })}</span>
                     <span className={css.spacer} />
                     <span>{t('view.worktree.note')}</span>
                   </div>
-                  {sections.length === 0 ? (
+                  {status.files.length === 0 ? null : (
+                    <div className={css.filterRow}>
+                      <input
+                        className={css.filterInput}
+                        type="search"
+                        value={fileFilter}
+                        onChange={event => { setFileFilter(event.target.value) }}
+                        placeholder={t('view.worktree.filter')}
+                        aria-label={t('view.worktree.filter')}
+                        data-git-file-filter
+                      />
+                    </div>
+                  )}
+                  {status.files.length === 0 ? (
                     <p className={css.listEmpty} data-git-worktree-empty>{t('view.worktree.empty')}</p>
+                  ) : filteredFiles.length === 0 ? (
+                    <p className={css.listEmpty} data-git-worktree-filter-empty>{t('view.worktree.filterEmpty')}</p>
                   ) : sections.map((section) => (
                     <div key={section.group} data-git-section={section.group}>
                       <div className={css.groupHead} data-git-group={section.group}>
@@ -550,7 +612,7 @@ export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewPr
                           key={`${file.staged ? 's' : 'w'}:${file.path}`}
                           type="button"
                           className={selection === file ? `${css.fileRow} ${css.fileRowSelected}` : css.fileRow}
-                          disabled={busy !== undefined}
+                          disabled={busy === 'open'}
                           onClick={() => { void selectFile(file, status.root) }}
                           data-git-file
                           data-git-file-path={file.path}
@@ -560,7 +622,7 @@ export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewPr
                           data-git-selected={selection === file ? 'true' : 'false'}
                         >
                           <span className={css.statusLetter} data-git-file-letter={file.status}>{file.status}</span>
-                          <span className={css.filePath}>{file.path}</span>
+                          <span className={css.filePath}>{file.oldPath === undefined ? file.path : `${file.oldPath} → ${file.path}`}</span>
                           {file.additions === undefined ? null : (
                             <span className={css.fileStat} data-git-file-stat>
                               <span className={css.add}>+{file.additions}</span> <span className={css.del}>−{file.deletions ?? 0}</span>
@@ -570,6 +632,9 @@ export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewPr
                       ))}
                     </div>
                   ))}
+                  {filteredFiles.length > STATUS_RENDER_LIMIT ? (
+                    <p className={css.listCap} data-git-file-cap>{t('view.worktree.cap', { shown: String(STATUS_RENDER_LIMIT), total: String(filteredFiles.length) })}</p>
+                  ) : null}
                 </>
               ) : (
                 <>
@@ -591,7 +656,7 @@ export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewPr
                       key={commit.hash}
                       type="button"
                       className={commitHash === commit.hash ? `${css.historyRow} ${css.historyRowSelected}` : css.historyRow}
-                      disabled={busy !== undefined}
+                      disabled={busy === 'open'}
                       onClick={() => { void selectCommit(commit.hash, status.root) }}
                       data-git-commit
                       data-git-commit-open
@@ -663,6 +728,7 @@ export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewPr
                   <h2 className={css.commitTitle} data-git-show-subject>{detailCommit.subject}</h2>
                   <div className={css.commitMeta} data-git-show-meta>
                     <span className={css.hash}>{shortHash(detailCommit.hash)}</span>
+                    <button type="button" className={css.copyHash} onClick={() => { void copyHash(detailCommit.hash) }} data-git-copy-hash>{t('view.commit.copyHash')}</button>
                     <span>·</span>
                     <span>{detailCommit.author}</span>
                     <span>·</span>
@@ -709,6 +775,7 @@ export function GitBrowserView({ call, ui, t, openManagement }: GitBrowserViewPr
           </main>
         </>
       )}
+      <NoticeLayer items={notice === undefined ? [] : [notice]} label={t('view.notices')} />
     </div>
   )
 }

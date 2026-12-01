@@ -2,11 +2,14 @@
  * the management page. Semantic aliases only (the shared --dsw-* tokens), no
  * literal colors.
  *
- * Deliberately no `container-type` anywhere: layout containment would make the
- * area a containing block for `position: fixed` descendants, and the
- * applications' own overlays (menus, dialogs, the disk-analysis picker) anchor
- * to the viewport. Narrowness is measured with a ResizeObserver and turned into
- * classes, never into a CSS container. */
+ * The area and its navigation are deliberately NOT query containers: layout
+ * containment would make them a containing block for every page's
+ * `position: fixed` overlays, which anchor to the viewport. The one exception is
+ * `.content`, the column the business page is handed: it is the page's single
+ * width reference (`container-type: inline-size`), so an application never
+ * builds its own container and never has to guess where the shell's insets end.
+ * Every fixed overlay inside that column (menus, confirmations, the notice
+ * layer) portals to the body. */
 
 .railBadge {
   min-width: 14px;
@@ -284,13 +287,19 @@
 }
 
 .surface {
+  /* The page frame's ONE source of insets: the same three values pad the surface
+     and (negated) let a workbench page span it. The compact switch below
+     overrides the variables, so the bleed can never disagree with the padding. */
+  --surface-pad-block: var(--app-page-block);
+  --surface-pad-inline: var(--app-page-inline);
+  --surface-pad-bottom: var(--app-page-bottom);
   display: flex;
   flex-direction: column;
   gap: var(--app-space-group);
   flex: 1 1 auto;
   min-height: 0;
   min-width: 0;
-  padding: var(--app-page-block) var(--app-page-inline) var(--app-page-bottom);
+  padding: var(--surface-pad-block) var(--surface-pad-inline) var(--surface-pad-bottom);
   overflow: auto;
 }
 
@@ -302,6 +311,11 @@
    scrolls it, so a `flex: 1 1 auto` here would take the space from the page.
    A page that declared `fill` claims exactly that space instead, below. */
 .content {
+  /* The page's width reference: every application `@container` rule resolves
+     against this column instead of the page root. The containment stops here;
+     the area, the header and the navigation stay plain boxes. */
+  container-type: inline-size;
+  container-name: app-page;
   display: flex;
   flex-direction: column;
   gap: var(--app-space-block);
@@ -359,6 +373,58 @@
 }
 
 /* ---- the management page ------------------------------------------------ */
+
+.pageConfirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--app-space-block);
+  max-width: 520px;
+  padding: var(--app-space-section);
+}
+
+.pageConfirmTitle {
+  margin: 0;
+  color: var(--app-text);
+  font-size: var(--app-font-subtitle);
+  font-weight: 600;
+}
+
+.pageConfirmBody {
+  margin: 0;
+  color: var(--app-text-2);
+  font-size: var(--app-font-body);
+  line-height: var(--app-line-normal);
+}
+
+.pageConfirmDetail {
+  color: var(--app-text-muted);
+  font-size: var(--app-font-caption);
+}
+
+.pageConfirmDetail pre {
+  max-height: 160px;
+  overflow: auto;
+  margin: 6px 0 0;
+  padding: 8px;
+  border: 1px solid var(--app-border-soft);
+  border-radius: var(--app-radius);
+  background: var(--app-panel-soft);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.pageConfirmError {
+  margin: 0;
+  color: var(--app-danger);
+  font-size: var(--app-font-caption);
+}
+
+.pageConfirmActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--app-space-tight);
+  justify-content: flex-end;
+}
 
 .dialog {
   width: min(720px, 100%);
@@ -987,7 +1053,9 @@
 
 /* The compact frame: the same three insets, scaled for a phone. */
 .area[data-narrow='true'] .surface {
-  padding: var(--app-space-block) var(--app-space-section) var(--app-space-page);
+  --surface-pad-block: var(--app-space-block);
+  --surface-pad-inline: var(--app-space-section);
+  --surface-pad-bottom: var(--app-space-page);
 }
 
 .statusDegraded {
@@ -1032,6 +1100,29 @@
   border-radius: var(--app-radius-control);
   background: var(--app-surface);
   color: var(--app-text);
+}
+.developExisting {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: var(--app-space-tight);
+}
+.developExistingRow {
+  max-width: 100%;
+  flex-wrap: wrap;
+
+  display: inline-flex;
+  align-items: center;
+  gap: var(--app-space-tight);
+}
+.developPathRow {
+  display: flex;
+  align-items: center;
+  gap: var(--app-space-tight);
+}
+.developPathRow input {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 .developError {
   margin: 0;
@@ -1841,21 +1932,18 @@
   white-space: nowrap;
 }
 
-button.dockContextChip {
-  cursor: pointer;
-}
-
-.dockContextChip[data-app-conversation-context='off'] {
-  color: var(--app-text-muted, var(--dsw-alias-label-secondary));
-  border-style: dashed;
-}
-
 .dockControls {
   display: flex;
   align-items: center;
   gap: var(--app-space-tight);
   flex: none;
   margin-left: auto;
+}
+
+.dockStatusSlot {
+  display: flex;
+  align-items: center;
+  flex: none;
 }
 
 .dockNew {
@@ -1896,17 +1984,6 @@ button.dockContextChip {
 .dockControl:focus-visible {
   background: var(--dsw-alias-bg-layer-2);
   color: var(--dsw-alias-label-primary);
-}
-
-.dockBody > * {
-  min-height: 0;
-}
-
-.dockBody > :last-child {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-height: 0;
 }
 
 .dockEmpty {
@@ -2099,6 +2176,20 @@ button.dockContextChip {
   min-height: 0;
 }
 
+/* A `fill` page is a workbench: it spans the whole surface, so the SHELL negates
+   its own insets here instead of every application writing the same negative
+   margins (which drifted whenever the compact insets changed). The query width
+   stays `.content`, so layout follows the content width while the paint spans
+   the surface. */
+.viewBleed {
+  margin-inline: calc(-1 * var(--surface-pad-inline));
+  margin-block-end: calc(-1 * var(--surface-pad-bottom));
+}
+
+.content > .viewHost.viewBleed:first-child {
+  margin-block-start: calc(-1 * var(--surface-pad-block));
+}
+
 .viewHost[data-readonly='true'] {
   opacity: 0.72;
   pointer-events: none;
@@ -2226,7 +2317,9 @@ button.dockContextChip {
   padding: 6px 10px;
   border-bottom: 1px solid var(--dsw-alias-border-l2);
   color: var(--dsw-alias-label-secondary);
-  font-size: 0.85em;
+  /* A role size, not a parent-relative one: 0.85em multiplied by the parent's
+     size and fell below the 12px CJK floor inside the 13px page text. */
+  font-size: var(--app-font-caption);
 }
 
 .contextBarLabel {
@@ -2256,7 +2349,7 @@ button.dockContextChip {
   gap: var(--app-space-tight);
   min-width: 0;
   max-width: 240px;
-  font-size: 0.85em;
+  font-size: var(--app-font-caption);
   color: var(--dsw-alias-label-secondary);
 }
 
@@ -2275,3 +2368,27 @@ button.dockContextChip {
 .networkHint { margin: 0; color: var(--app-text-2); font-size: var(--app-font-meta); }
 .networkError { margin: 0; color: var(--app-warning); font-size: var(--app-font-meta); }
 .networkActions { display: flex; justify-content: flex-end; gap: var(--app-space-group); }
+
+/* A phone-width viewport: the header and dock controls, the application tabs
+   and the narrow close/tool buttons grow to the 44px touch floor. Scoped to
+   the viewport face on purpose: the 1280px desktop keeps the measured 32px
+   header actions and 28px tabs the browser smoke pins. */
+@media (max-width: 720px) {
+  .headerIconButton.headerIconButton,
+  .dockExpand.dockExpand,
+  .dockControl,
+  .dockBack,
+  .appTab,
+  .dockTabWrap,
+  .dockOtherTab,
+  .dockOtherButton {
+    min-width: var(--app-row-touch);
+    min-height: var(--app-row-touch);
+  }
+
+  .dockTabClose,
+  .contextBarAction {
+    min-width: var(--app-row-touch);
+    min-height: var(--app-row-touch);
+  }
+}

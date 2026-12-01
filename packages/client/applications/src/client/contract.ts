@@ -202,6 +202,8 @@ export interface ApplicationViewData {
    * the runtime's own four-way result (ok / rejected / failed / cancelled);
    * an outcome that never arrived (a broken carrier, an unloaded method)
    * rejects with the Remote error instead of being faked as one of the four.
+   * A page that needs to cancel MUST pass its own requestId: the shell-minted
+   * one is not observable, so {@link ApplicationViewData.cancel} could not name it.
    */
   call: (op: string, args: JsonValue, requestId?: string) => Promise<CallOutcome>
   /** Cancel one in-flight call by the `requestId` it was started with. */
@@ -365,6 +367,14 @@ export interface ApplicationViewProps extends ApplicationViewData {
   /** Cross-application navigation, when the shell provides it. */
   readonly navigation?: AppNavigationFace
   /**
+   * One registered application's localized display name, by id, or
+   * `undefined` when it is not registered. This is UI metadata only: it
+   * grants no access to that application's data, capability or management
+   * page. Pages that name another application should prefer this over
+   * duplicating the name in their own dictionary.
+   */
+  readonly applicationName?: (appId: string) => string | undefined
+  /**
    * Register the page's own leave guard. The shell consults it before a
    * cross-application open, back, or direct application switch. Returns the
    * disposer that unregisters this guard.
@@ -412,13 +422,13 @@ export interface ManageRequest {
    * history shortcut lands on the data area's history section, and its debug
    * shortcut opens the status area's developer fold.
    */
-  readonly focus?: 'history' | 'debug' | undefined
+  readonly focus?: 'history' | 'debug' | 'delegations' | undefined
   /**
    * The application area's own settings page instead of an application detail.
    * `network` is the application network proxy: one harness-level egress
    * setting, not a property of any application.
    */
-  readonly setting?: 'network' | undefined
+  readonly setting?: 'area' | undefined
 }
 
 /**
@@ -468,18 +478,26 @@ export interface ApplicationView {
   /** The tone the glyph is painted in (the default is neutral). */
   tone?: ApplicationTone
   /**
-   * How the page divides up the height the area gives it.
+   * How the page divides up the surface the area gives it.
    *
    * - `flow` (the default, and every registration that declares nothing): the
    *   page is an ordinary block, the outer `.surface` scrolls it, and the
    *   framework gives the reader their position back per reported view key;
-   * - `fill`: the framework hands the page the height really left beside the
-   *   notices, and the application's own list/body scrolls inside it. The outer
-   *   element keeps no business position for this page — the application keeps
-   *   its own. The page's own root container must claim that height itself
-   *   (`flex: 1 1 auto` with `min-height: 0`): nothing grows a plain block root,
-   *   and a page that does not claim it falls back to the outer scroller while
-   *   the outer position memory stays off.
+   * - `fill`: the framework hands the page the whole surface — the height really
+   *   left beside the notices AND the surface edges (the shell negates its own
+   *   insets for this page, so the page never writes a negative margin). The
+   *   application's own list/body scrolls inside it. The outer element keeps no
+   *   business position for this page — the application keeps its own. The
+   *   page's root must claim that height itself (`flex: 1 1 auto` with
+   *   `min-height: 0`): nothing grows a plain block root, and a page that does
+   *   not claim it falls back to the outer scroller while the outer position
+   *   memory stays off.
+   *
+   * In both cases the page's width reference is the framework's content column,
+   * not a container the page builds: the page root must NOT declare
+   * `container-type` (containment would anchor the page's fixed overlays to the
+   * page instead of the viewport). Application `@container` rules resolve
+   * against the content column, whose width excludes the shell's insets.
    *
    * Resolved at render time (`AppSurface`); the registry stores the field as
    * declared.

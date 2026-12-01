@@ -1,13 +1,13 @@
 /** `notes` namespace dictionaries. */
 
-import type {} from '@deepseek-ai/dsh-client-ui-slots'
+import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
 
 /** Dictionary namespace owned by this plugin. */
 export const NS = 'notes'
 
 // The key domain lives beside the dictionaries so any program that imports
 // them (the page, its tests, the plugin registration) sees the typed seat.
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Notes page copy. */
     'notes': NotesKey
@@ -54,8 +54,15 @@ export const zh = {
   'view.cancel': '取消',
   'view.delete': '删除',
   'view.restore': '恢复',
+  'view.purgeTrash': '清空回收站',
+  'view.purgeTrashTitle': '清空回收站',
+  'view.purgeTrashBody': '永久删除回收站里的 {count} 篇笔记及其附件字节，无法恢复。',
+  'view.purgeTrashConfirm': '永久删除',
+  'view.purgeTrashDone': '已永久删除 {count} 篇笔记',
   'view.pin': '置顶',
   'view.unpin': '取消置顶',
+  'view.duplicate': '复制',
+  'view.duplicateFailed': '复制失败',
   'view.pinnedBadge': '置顶',
   'view.body': '笔记正文',
   'view.tags': '标签，用逗号分隔',
@@ -108,10 +115,16 @@ export const zh = {
   'view.edit': '编辑',
   'view.trashNotice': '这篇笔记在回收站，恢复后才能编辑。',
   'view.tagsLabel': '标签',
+  'view.allTags': '全部标签',
   'view.noTags': '还没有标签',
+  'view.notices': '通知',
   'view.localOnly': '只保存在本机',
   'view.listSummary': '{count} 条 · 最近更新',
   'view.backToList': '返回列表',
+  'view.creating': '正在新建…',
+  'view.moveToTrash': '移到回收站',
+  'view.moveToTrashTitle': '移到回收站？',
+  'view.moveToTrashBody': '笔记会移到回收站，之后可以恢复或永久删除。',
   'view.noContent': '还没有内容。',
   'view.untitled': '无标题',
   'view.yesterday': '昨天',
@@ -137,8 +150,8 @@ export const en: Record<NotesKey, string> = {
   'view.summaryNoPermission': 'Could not summarize: the app has no model-call permission.',
   'view.close': 'Close',
   'view.import': 'Import',
-  'view.exportWarnings': 'Exported; {count} attachment(s) carry metadata only — back up the attachment folder separately.',
-  'view.importSummary': 'Imported {imported} note(s); {written} attachment(s) written, {missing} missing.',
+  'view.exportWarnings': 'Exported; attachments with metadata only: {count} — back up the attachment folder separately.',
+  'view.importSummary': 'Imported; notes {imported}, attachments written {written}, missing {missing}.',
   'view.attachments': 'Attachments',
   'view.attachFile': 'Attach file',
   'view.attachmentEmpty': 'No attachments yet',
@@ -155,8 +168,15 @@ export const en: Record<NotesKey, string> = {
   'view.cancel': 'Cancel',
   'view.delete': 'Delete',
   'view.restore': 'Restore',
+  'view.purgeTrash': 'Empty trash',
+  'view.purgeTrashTitle': 'Empty trash',
+  'view.purgeTrashBody': 'Permanently delete {count} trashed note(s) and their attachment bytes. This cannot be undone.',
+  'view.purgeTrashConfirm': 'Delete permanently',
+  'view.purgeTrashDone': 'Permanently deleted {count} note(s)',
   'view.pin': 'Pin',
   'view.unpin': 'Unpin',
+  'view.duplicate': 'Duplicate',
+  'view.duplicateFailed': 'Could not duplicate',
   'view.pinnedBadge': 'Pinned',
   'view.body': 'Note body',
   'view.tags': 'Tags, comma separated',
@@ -209,10 +229,16 @@ export const en: Record<NotesKey, string> = {
   'view.edit': 'Edit',
   'view.trashNotice': 'This note is in the trash. Restore it to edit.',
   'view.tagsLabel': 'Tags',
+  'view.allTags': 'All tags',
   'view.noTags': 'No tags yet',
+  'view.notices': 'Notifications',
   'view.localOnly': 'Stored on this device only',
   'view.listSummary': '{count} notes · Recently updated',
   'view.backToList': 'Back to list',
+  'view.creating': 'Creating…',
+  'view.moveToTrash': 'Move to trash',
+  'view.moveToTrashTitle': 'Move to trash?',
+  'view.moveToTrashBody': 'The note moves to the trash; you can restore it or delete it permanently later.',
   'view.noContent': 'No content yet.',
   'view.untitled': 'Untitled',
   'view.yesterday': 'Yesterday',

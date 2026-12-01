@@ -16,16 +16,23 @@ export interface SnapshotStore<T> {
   set(value: T): void
 }
 
-/** One store's optional persistence. */
-export interface SnapshotStoreOptions {
-  readonly persist?: { readonly name: string }
+/** One store's optional persistence, with an optional validator for old/corrupt JSON. */
+export interface SnapshotStoreOptions<T> {
+  readonly persist?: {
+    readonly name: string
+    /** Accept the parsed value, or return undefined to fall back to the initial snapshot. */
+    readonly parse?: (value: unknown) => T | undefined
+  }
 }
 
 /** Read a persisted value, or the fallback when storage is absent/corrupt. */
-function readPersisted<T>(name: string, fallback: T): T {
+function readPersisted<T>(name: string, fallback: T, parse?: (value: unknown) => T | undefined): T {
   try {
     const text = globalThis.localStorage?.getItem(name)
-    return text === null || text === undefined ? fallback : JSON.parse(text) as T
+    if (text === null || text === undefined) return fallback
+    const parsed = JSON.parse(text) as unknown
+    if (parse === undefined) return parsed as T
+    return parse(parsed) ?? fallback
   } catch {
     return fallback
   }
@@ -37,9 +44,9 @@ function readPersisted<T>(name: string, fallback: T): T {
  * @param options - the optional persistence key.
  * @returns the observable store.
  */
-export function createSnapshotStore<T>(initial: T, options: SnapshotStoreOptions = {}): SnapshotStore<T> {
+export function createSnapshotStore<T>(initial: T, options: SnapshotStoreOptions<T> = {}): SnapshotStore<T> {
   const name = options.persist?.name
-  let value = name === undefined ? initial : readPersisted(name, initial)
+  let value = name === undefined ? initial : readPersisted(name, initial, options.persist?.parse)
   const listeners = new Set<() => void>()
   return {
     getSnapshot: () => value,

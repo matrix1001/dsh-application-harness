@@ -4,7 +4,7 @@
  * places; the raw code stays available for the diagnostic disclosure.
  * @module @matrix1001/dsh-application-harness-client-applications/client/reason
  */
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { AppReason } from '@matrix1001/dsh-application-harness-host-bridge/client'
 
 /**

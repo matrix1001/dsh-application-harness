@@ -12,7 +12,7 @@
  * @module @matrix1001/dsh-application-harness-client-applications/client/viewport
  */
 
-import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
+import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ViewportInput } from './contract.ts'
 
 /** One page's viewport report, stamped with the application whose page made it. */

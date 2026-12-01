@@ -71,7 +71,7 @@ JSON 统一数据语义，不规定组件布局，也不要求同进程调用反
 | `cancelled` | 必填 `error` | 本次调用被停止；不撤销已发生的业务效果；已经完成则返回实际结果，不伪造取消 |
 | `unknown` | 必填 `error` | 无法可靠确定是否执行或最终结果；不等于失败或未执行 |
 
-五个分支互斥：成功必须带 `result`，其他状态必须带 `error`，不能同时带两者。无返回内容的成功使用 `result: null`。运行时为每次调用生成 `callId` 并返回；入口尚未获得 ID 时产生的结果可省略，已保存的非调用结果也不虚构 ID。`callId` 只用于关联，不是去重或授权依据。
+五个分支互斥：成功必须带 `result`，其他状态必须带 `error`，不能同时带两者。无返回内容的成功使用 `result: null`。运行时为每次调用生成 `callId` 并返回；入口尚未获得 ID 时产生的结果可省略，已保存的非调用结果也不虚构 ID。`callId` 只用于关联，不是去重或授权依据。`unknown` 是保留态：调用方与界面必须能解析它，但当前平台没有产生它的路径，不能据此推断未执行或可回滚。
 
 平台不为一般应用操作提供通用幂等或自动去重。写操作在 `unknown` 后不能仅凭原 `callId` 盲目重做；调用方应先查询业务状态，或使用应用声明的请求号、外部事件 ID 等业务幂等字段。应用负责保存和校验这些字段，声明是否支持重复提交、冲突处理和状态查询；平台不猜测其语义。需要批量结果时，由应用在自己的结果中表达每项状态，不新增平台级影响收据。
 
@@ -141,16 +141,15 @@ JSON 统一数据语义，不规定组件布局，也不要求同进程调用反
 | `activation` | `enabled/disabled`，表示用户是否启用 |
 | `runtime` | `stopped/starting/ready/stopping`，表示当前运行 |
 | `health` | `ready` 时可取 `ok/degraded`；`degraded` 表示可选条件缺失，仍接受调用，具体操作由应用在执行前检查前置条件并返回业务错误 |
-| `reason` | 可选 `{ code, message }`，说明 `starting/stopping/stopped` 的原因；至少覆盖 `platform.updating`、`platform.start-failed`、`platform.health-failed`、`platform.unavailable`、`platform.stop-incomplete` |
+| `reason` | 可选 `{ code, message }`，说明 `starting/stopping/stopped` 的原因；`ready + health=degraded` 的维护窗口可带 `platform.updating`。至少覆盖 `platform.updating`、`platform.start-failed`、`platform.health-failed`、`platform.stop-incomplete` |
 
 应用登记记录存在但 `activation=disabled` 时不可调用；只有 `activation=enabled` 且 `runtime=ready` 接受调用，`health=degraded` 不阻止调用。状态按场景取值：
 
-- 更新期间：`enabled + starting` + `reason=platform.updating`，拒绝新调用并返回 `platform.updating`；
-- 平台无法加载或运行（运行时、协议、依赖不兼容）：`enabled + stopped` + `reason=platform.unavailable`，不自动重试；
-- 启动失败：`disabled + stopped` + `reason=platform.start-failed`，保留原因；
+- 更新期间：`ready + health=degraded` + `reason=platform.updating`，维护期间仍接受调用，受影响功能按降级呈现；
+- 启动失败（含平台加载、运行时或协议不兼容）：`disabled + stopped` + `reason=platform.start-failed`，保留原因；
 - 停止预算耗尽或清理失败：`disabled + stopping` + `reason=platform.stop-incomplete`，不伪造成功取消，用户可重试停止。
 
-由部署组合登记的应用默认 `enabled + starting`，准备完成 `enabled + ready`；用户停用后 `disabled + stopping`，停止完成 `disabled + stopped`。独立来源应用（未来）默认 `disabled + stopped`，用户启用后才启动。
+由部署组合登记的应用默认 `enabled + starting`，准备完成 `enabled + ready`；用户停用后停止尝试期间 `enabled + stopping`，尝试结束 `disabled + stopped`（超预算为 `disabled + stopping`）。独立来源应用（未来）默认 `disabled + stopped`，用户启用后才启动。
 
 调用方只依赖 `activation`/`runtime` 和 `reason`，不依赖内部进程细节；页面、会话和其他应用看到同一状态，错误详情按访问权限裁剪。
 
@@ -196,7 +195,7 @@ JSON 统一数据语义，不规定组件布局，也不要求同进程调用反
 | `effect` | `read` 或 `write`；generation 2 的新声明必填，generation 1 缺省按 `write`。读取不得修改业务状态或产生外部副作用 |
 | `exposure` | 作者按调用方类别声明的默认值：`{ ai?, peers? }`，每项为 `closed/open/confirm`（不开放、默认无需确认、默认需要确认），省略的类别为 `closed`。`ai` 指普通、应用区和开发会话，`peers` 指其他应用及其后台调用。用户对每个操作只维护一条覆盖策略，规则见[权限与调用](3-权限与调用.md) |
 | `inputSchema`、`resultSchema` | 分别校验 `input` 和成功的 `result` |
-| `errors` | 可选，按业务错误码声明说明与 `detailsSchema` |
+| `errors` | v1 延期：当前声明与导出不产出该字段，业务错误码由应用在自己的文档说明；出现需要平台展示/校验声明错误码的消费者时再引入 |
 
 声明源码使用平台 DSL 的 `params`/`result`；导出的公共声明字段为 `inputSchema`/`resultSchema`，两者由同一份声明生成。
 
@@ -239,7 +238,7 @@ JSON 统一数据语义，不规定组件布局，也不要求同进程调用反
 
 示例中的 `ObjectRef` 由平台公共定义内联生成，开发者不手抄。第一版声明源使用平台 `ParameterSchemaSpec`/`ValueSchemaSpec`，导出为同一份声明生成的标准 JSON Schema；支持对象、数组、标量、`required`、`additionalProperties`、`enum/const`、`oneOf`。不支持长度、格式、数值范围、`anyOf`、`$defs/$ref`；这些业务约束由应用在 `execute` 中校验，声明与导出都不承诺它们。各 Schema 独立可解析，不依赖运行时网络引用。
 
-应用声明可以声明 `objectTypes`。`pages`/`pageActions` 声明在 v1 延期；当前应用页面由视图自身路由，页面服务仍使用固定动作，不按声明校验 view/action。
+应用声明可以声明 `objectTypes`。`pages`/`pageActions` 声明与 `pages.contextSchema` 在 v1 延期；当前应用页面由视图自身路由，页面上下文按固定形状校验，页面服务仍使用固定动作，不按声明校验 view/action。
 
 对象类型声明包含描述和只读解析操作；调用方可以省略 `view`，由应用选择默认页面；没有页面时不能通过当前应用页面入口打开。
 
@@ -256,11 +255,7 @@ JSON 统一数据语义，不规定组件布局，也不要求同进程调用反
 
 ## 版本与边界
 
-平台公共协议使用 `protocolVersion`，与应用软件版本分开；应用发布新版本不必改变平台协议。第一版不对应用间操作、事件、对象或页面再叠加运行时契约版本。
-
-| 版本 | 范围与变化条件 |
-|---|---|
-| `protocolVersion` | 平台公共请求、结果与引用等统一格式，初始为 `1`；公共协议发生不兼容变化时增加 |
+第一版只有一条平台协议线，注册与连接不携带 `protocolVersion`：应用与平台一起构建、按引擎和依赖校验，没有多版本并行或长期兼容窗口。出现独立安装的外部应用或跨协议兼容窗口时，再引入协议版本标记与不兼容拒绝。应用软件版本仍独立于平台协议。
 
 跨应用 `calls` 声明目标应用和操作；当前实现接受 `AppId | { app, ops }`，字符串形式表示目标全部已开放操作；事件只声明来源应用和类型。
 
@@ -268,9 +263,9 @@ JSON 统一数据语义，不规定组件布局，也不要求同进程调用反
 
 应用更新不会替依赖方自动升级声明；依赖方须显式更新并重新校验。安装与更新同时校验平台运行时、协议、依赖和完整声明；不满足时应用不可启用，不自动降级、改写声明或建立兼容层。
 
-平台升级前后按同一规则重新校验已注册应用的运行时、`protocolVersion`、依赖和声明。平台公共协议发生不兼容变化时提升 `protocolVersion`；不兼容应用保持 `stopped` + `reason=platform.unavailable`，不强行启动。平台升级不改变应用数据、应用设置、用户权限、凭据或订阅，也不提供多版本平台并行或长期兼容窗口。
+平台升级前后按同一规则重新校验已注册应用的运行时、依赖和声明；不兼容应用不强行启动，按启动失败记录（`stopped` + `reason=platform.start-failed`）。平台升级不改变应用数据、应用设置、用户权限、凭据或订阅，也不提供多版本平台并行或长期兼容窗口。
 
-普通页面与会话工具接入使用当前声明建立绑定，声明变更后原绑定失效；旧声明下已准备但尚未执行的调用及其确认不能直接沿用。会话可重新读取当前声明，按新声明准备新的调用并遵守当前确认策略。目标选择、身份与确认规则见[权限与调用](3-权限与调用.md)。`protocolVersion` 放在注册与连接元数据中，不在每个业务输入重复。
+普通页面与会话工具接入使用当前声明建立绑定，声明变更后原绑定失效；旧声明下已准备但尚未执行的调用及其确认不能直接沿用。会话可重新读取当前声明，按新声明准备新的调用并遵守当前确认策略。目标选择、身份与确认规则见[权限与调用](3-权限与调用.md)。协议版本不放在业务输入里；当前单协议线不携带版本字段，出现独立应用安装时再引入。
 
 ## 验收约束
 

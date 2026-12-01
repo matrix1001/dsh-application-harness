@@ -36,8 +36,6 @@ export interface Host {
   readonly policiesPath: string
   /** The durable disabled-application set this host was mounted with. */
   readonly activationPath: string
-  /** The development-session record this host was mounted with. */
-  readonly developmentPath: string
   /** The first-run record this host was mounted with (a fresh file beside the grants). */
   readonly onboardingPath: string
   /** The durable call-history file this host was mounted with. */
@@ -46,8 +44,8 @@ export interface Host {
   readonly tasksPath: string
   /** The unified store path this host's data page reads. */
   readonly dataPath: string
-  /** The host-owned application-conversation record path. */
-  readonly conversationPath: string
+  /** The durable settings file this host was mounted with. */
+  readonly settingsPath: string
   /** The durable delegation record this host was mounted with. */
   readonly delegationsPath: string
   /** Unload the row: the bridge stops every application and closes its streams. */
@@ -58,6 +56,10 @@ export interface Host {
 
 /** The optional platform services the in-session confirmation route resolves through. */
 export interface SessionServices {
+  /** The `ctx.systemPrompt` registry a development Session's context enters, when mounted. */
+  readonly systemPrompt?: {
+    section(input: { readonly name: string; readonly order: number; readonly text: (context: { readonly session?: { readonly id: string } }) => string }): () => void
+  }
   /** The `ctx.approval` service the route asks, when it is mounted. */
   readonly approval?: {
     request(request: ApprovalAsk): Promise<string>
@@ -80,6 +82,7 @@ export interface ApprovalAsk {
   agent?: unknown
   toolName?: string
   reason?: string
+  displayReason?: { readonly en: string; readonly zh: string }
   signal?: AbortSignal
 }
 
@@ -99,8 +102,17 @@ export interface HarnessOptions {
   readonly activationPath?: string
   /** Register rows before the bridge's activation read settles (boot-race coverage). */
   readonly preActivation?: boolean
-  /** Mount the bridge over this development-session record. */
-  readonly developmentPath?: string
+  /** Mount the bridge over this settings file. */
+  readonly settingsPath?: string
+  /** Fake identity services for directory-derived capability tests. */
+  readonly identity?: {
+    /** Session id → live cwd (mutable so a test can move it). */
+    readonly sessions?: Map<string, string>
+    /** Workspace registry snapshot for rebuilding listing marks. */
+    readonly workspaces?: readonly { readonly path: string; readonly sessionIds: readonly string[] }[]
+    /** Capture the host's tool guard. */
+    readonly guard?: (guard: (execution: { readonly name: string; readonly agent?: { readonly session: { readonly id: string } } }) => unknown) => () => void
+  }
   /** Mount the bridge over this model-selection table. */
   readonly modelSelectionsPath?: string
   /** Mount the bridge over this model-usage table. */
@@ -120,7 +132,6 @@ export interface HarnessOptions {
   /** Mount the bridge over this unified-store database (null = omit the config and use the row default). */
   readonly dataPath?: string | null
   /** Mount the bridge over this application-conversation record. */
-  readonly conversationPath?: string
   /**
    * Mount the bridge over this delegation record, or `null` to omit the config
    * and use the row's own default under the harness home (only for the case
@@ -150,6 +161,7 @@ export async function host(apps: readonly AppDeclaration[] = [], services: Sessi
     const warn = options.warn
     ctx.logger.warn = ((...args: unknown[]) => { warn(args.map(String).join(' ')) }) as typeof ctx.logger.warn
   }
+  if (services.systemPrompt !== undefined) ctx.reflect.provide('systemPrompt', services.systemPrompt as never)
   if (services.approval !== undefined) ctx.reflect.provide('approval', services.approval as never)
   if (services.agents !== undefined) ctx.reflect.provide('agents', services.agents as never)
   applyRuntime(ctx, {})
@@ -167,7 +179,7 @@ export async function host(apps: readonly AppDeclaration[] = [], services: Sessi
     : (options.grantsPath ?? join(home!, 'grants.json'))
   const policiesPath = options.policiesPath ?? (home === undefined ? dshHomePath('application-harness/policies.json') : join(home, 'policies.json'))
   const activationPath = options.activationPath ?? (home === undefined ? dshHomePath('application-harness/activation.json') : join(home, 'activation.json'))
-  const developmentPath = options.developmentPath ?? (home === undefined ? dshHomePath('application-harness/development.json') : join(home, 'development.json'))
+  const settingsPath = options.settingsPath ?? (home === undefined ? dshHomePath('application-harness/settings.json') : join(home, 'settings.json'))
   const modelSelectionsPath = options.modelSelectionsPath ?? (home === undefined ? dshHomePath('application-harness/model-selections.json') : join(home, 'model-selections.json'))
   const modelUsagePath = options.modelUsagePath ?? (home === undefined ? dshHomePath('application-harness/model-usage.json') : join(home, 'model-usage.json'))
   const modelLimitsPath = options.modelLimitsPath ?? (home === undefined ? dshHomePath('application-harness/model-limits.json') : join(home, 'model-limits.json'))
@@ -180,15 +192,25 @@ export async function host(apps: readonly AppDeclaration[] = [], services: Sessi
   const configuredDataPath = options.dataPath === null
     ? dshHomePath('application-harness/app-data.sqlite')
     : (options.dataPath ?? join(stateHome, 'app-data.sqlite'))
-  const conversationPath = options.conversationPath ?? join(stateHome, 'app-conversation.json')
   const delegationsPath = options.delegationsPath === null
     ? dshHomePath('application-harness/delegations.json')
     : (options.delegationsPath ?? join(stateHome, 'delegations.json'))
   const appStore = new AppStore(ctx, { dbPath: configuredDataPath })
   const config: Config = {
-    ...(options.grantsPath === null ? {} : { grantsPath, policiesPath, activationPath, developmentPath, modelSelectionsPath, modelUsagePath, modelLimitsPath, onboardingPath, historyPath, tasksPath }),
-    conversationPath,
+    ...(options.grantsPath === null ? {} : { grantsPath, policiesPath, activationPath, modelSelectionsPath, modelUsagePath, modelLimitsPath, onboardingPath, historyPath, tasksPath, settingsPath }),
+    settingsPath,
     ...(options.delegationsPath === null ? {} : { delegationsPath }),
+  }
+  if (options.identity?.sessions !== undefined) {
+    const sessions = options.identity.sessions
+    ctx.provide('sessions', { get: (id: string) => sessions.has(id) ? { header: { cwd: sessions.get(id) } } : undefined } as never)
+    ctx.provide('workingDirectory', { get: (session: { header: { cwd: string } }) => session.header.cwd } as never)
+  }
+  if (options.identity?.workspaces !== undefined) {
+    ctx.provide('workspaceRegistry', { list: () => options.identity!.workspaces } as never)
+  }
+  if (options.identity?.guard !== undefined) {
+    ctx.provide('tools', { guard: options.identity.guard } as never)
   }
   const fiber = ctx.plugin(ApplicationBridge, config)
   await fiber
@@ -211,12 +233,11 @@ export async function host(apps: readonly AppDeclaration[] = [], services: Sessi
     grantsPath,
     policiesPath,
     activationPath,
-    developmentPath,
     onboardingPath,
     historyPath,
     tasksPath,
     dataPath: configuredDataPath,
-    conversationPath,
+    settingsPath,
     delegationsPath,
     appStore,
     dispose: async () => {
@@ -337,6 +358,22 @@ export function brokenApp(id = 'broken'): AppDeclaration {
     ...demoApp(id),
     start: () => { throw new Error('no storage') },
   }
+}
+
+/** Seed one in-memory application-conversation listing mark (registration is gone). */
+export function seedConversation(bridge: object, sessionId: string): void {
+  const any = bridge as unknown as { conversationSessionIds: Set<string>; appTools?: { mark?: (id: string) => void } }
+  any.conversationSessionIds.add(sessionId)
+  any.appTools?.mark?.(sessionId)
+}
+
+/** Seed one in-memory development listing mark (registration is gone). */
+export function seedDevelopment(bridge: object, sessionId: string, appId: string): void {
+  const any = bridge as unknown as { developmentSessions: Map<string, Set<string>>; appTools?: { markDevelopment?: (id: string, appId: string) => void } }
+  const sessions = any.developmentSessions.get(appId) ?? new Set<string>()
+  sessions.add(sessionId)
+  any.developmentSessions.set(appId, sessions)
+  any.appTools?.markDevelopment?.(sessionId, appId)
 }
 
 /** Wait a few macrotask turns, so a call that was started has really begun. */

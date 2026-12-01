@@ -1,6 +1,6 @@
 /**
  * The Cordis face of the application runtime: one service
- * (`ctx.applicationRuntime`) holding the registry, the call path and the
+ * (`ctx.applications`) holding the registry, the call path and the
  * lifecycle. The plugin itself carries no rules — that is `ApplicationRuntime`,
  * which is Cordis-free so the whole rule book is testable with fakes; this
  * module only binds it to a context and hands it the row config.
@@ -26,10 +26,6 @@ declare module '@deepseek-ai/cordis' {
      * composition that mounts nothing else still boots without it, and every
      * reader treats absence as a real case rather than inventing an empty
      * registry.
-     *
-     * (The key is `applications`, not `applicationRuntime`: the old anchor
-     * still owns that name until it is retired, and two incompatible
-     * declarations of one Context key cannot coexist in a program.)
      */
     applications?: ApplicationRuntime
   }
@@ -54,7 +50,7 @@ export const Config = Schema.object({
 
 /**
  * Provide the runtime service. The service value is the runtime itself, so
- * callers use `ctx.applicationRuntime.call(...)` exactly as they would the
+ * callers use `ctx.applications.call(...)` exactly as they would the
  * standalone class.
  * @param ctx - the Cordis context.
  * @param config - the validated row config.
@@ -172,6 +168,6 @@ export type {
   Activation, AppCall, AppChangeNotice, AppContext, AppDataDeclaration, AppDataKind, AppDeclaration, AppHealth, AppHealthCheck, AppHealthCheckContext, AppHealthCheckResult, AppHealthCheckStatus, AppId, AppReason, AppStatus, CallOutcome, Caller, CapabilityAccess,
   CapabilityGrant, CapabilityVerdict, Exposure, FailureCode, OpExposure, OpName,
   AppEvent, AppEventDeclaration, AppEventListener, EventSubscription, RuntimeState, ObjectRef, ObjectResolution, ObjectResolutionResult, ObjectTypeDeclaration, OperationContext, OperationDeclaration, OperationEffect, OperationPolicy, OperationPolicyEntry, OutcomeError, PolicyStorePort, ProgressNotice, RejectionCode,
-  AppDelegation, AppDelegationAccess, DelegationCreateInput, DelegationOutcome, DelegationPort, DelegationReport, DelegationStatus,
+  AppDelegation, AppDelegationAccess, DelegationCreateInput, DelegationOutcome, DelegationPort, DelegationReport, DelegationStatus, InteractionContext,
   ProcessAccess, ProcessDeclaration, ProcessDescriptor,
 } from './types.ts'

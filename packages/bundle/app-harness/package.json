@@ -1,9 +1,9 @@
 {
   "name": "@matrix1001/dsh-application-harness",
   "description": "The application-harness bundle: mounts the application runtime, the persistence store, the agent tool bridge, the page-context reader, the host bridge, the network capability and the client application shell into any dsh profile",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "engines": {
-    "dsh": "0.2.3-alpha.2"
+    "dsh": "0.2.3-alpha.3"
   },
   "publishConfig": {
     "access": "public"
@@ -39,27 +39,27 @@
     }
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.2.0-alpha.1",
-    "@deepseek-ai/dsh-agent": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-api-remotes": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-atomic-write": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-client-locale": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-client-ui-layout": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-client-ui-sidebar": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-client-ui-slots": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-credentials": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-jobs": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-http-proxy": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-llm": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-session": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-settings": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-subprocess": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-system-prompt": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-tools": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-typert-protocol": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-typert-registry": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-user-approval": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-util-values": "0.2.3-alpha.2"
+    "@deepseek-ai/cordis": "4.2.0-alpha.2",
+    "@deepseek-ai/dsh-agent": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-api-remotes": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-atomic-write": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-client-locale": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-client-ui-layout": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-client-ui-sidebar": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-client-ui-slots": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-credentials": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-jobs": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-http-proxy": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-llm": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-session": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-settings": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-subprocess": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-system-prompt": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-tools": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-typert-protocol": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-typert-registry": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-user-approval": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-util-values": "0.2.3-alpha.3"
   },
   "dependencies": {
     "@matrix1001/dsh-application-harness-client-applications": "workspace:*",
@@ -81,21 +81,21 @@
     "@matrix1001/dsh-application-harness-tool-bridge": "workspace:*"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "4.2.0-alpha.1",
-    "@deepseek-ai/dsh-agent": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-api-remotes": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-client-locale": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-client-ui-layout": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-client-ui-sidebar": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-client-ui-slots": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-http-proxy": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-llm": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-session": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-subprocess": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-tools": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-typert-protocol": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-user-approval": "0.2.3-alpha.2",
-    "@deepseek-ai/dsh-util-values": "0.2.3-alpha.2"
+    "@deepseek-ai/cordis": "4.2.0-alpha.2",
+    "@deepseek-ai/dsh-agent": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-api-remotes": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-client-locale": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-client-ui-layout": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-client-ui-sidebar": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-client-ui-slots": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-http-proxy": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-llm": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-session": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-subprocess": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-tools": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-typert-protocol": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-user-approval": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-util-values": "0.2.3-alpha.3"
   },
   "author": "matrix1001"
 }

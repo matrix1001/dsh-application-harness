@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { type ApplicationViewProps } from '@matrix1001/dsh-application-harness-client-applications/client'
-import { EmptyState, LocalFailure, ReadFailure, TabBar, failureKindOf, hasAppCode, outcomeMessage, outcomeValue, safeHrefForExternal, renderMarkdown, useConfirm, useModalFocus, useUiChoice, useUiField, type FailureKind } from '@matrix1001/dsh-application-harness-client-chrome'
+import { EmptyState, LocalFailure, NoticeLayer, ReadFailure, TabBar, failureKindOf, hasAppCode, outcomeFailure, outcomeMessage, outcomeValue, safeHrefForExternal, renderMarkdown, useConfirm, useNotice, usePageEscape, useScrollMemory, useUiChoice, useUiField, useViewportReport, type FailureDetail, type FailureKind } from '@matrix1001/dsh-application-harness-client-chrome'
 import { ObjectReference } from '@matrix1001/dsh-application-harness-client-object-reference'
 import { Button, FenceCodeBlock, IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, IconEllipsisOutlineRegular, IconQueueOutlineRegular, Menu, MenuItemButton, Modal } from '@matrix1001/dsh-application-harness-client-chrome'
 import { NS } from './locales.ts'
@@ -18,7 +18,7 @@ export interface InboxPageProps extends ApplicationViewProps { locale: LocaleRun
 export interface InboxViewProps extends ApplicationViewProps { t: InboxTranslate }
 
 type Tab = 'inbox' | 'saved' | 'sources'
-type Filter = 'all' | 'unread'
+type Filter = 'all' | 'need' | 'unread'
 type Layout = 'source' | 'time'
 type DialogKind = 'link' | 'source' | 'sourceEdit' | 'opml' | 'settings'
 /** Which one of the empty states the list shows. */
@@ -37,9 +37,19 @@ interface Entry {
   fetchedAt: number
   readAt?: number
   seenAt?: number
+  /** Effective in list summaries; absent in the full getEntry answer. */
+  needRead?: boolean
+  /** The stored per-entry override; absent means "follow the source". */
+  needReadOverride?: boolean
   favorite: boolean
   taskId?: string
   noteId?: string
+}
+
+/** A page-local entry patch: `null` removes an optional read stamp. */
+type EntryPatch = Partial<Omit<Entry, 'readAt' | 'seenAt'>> & {
+  readonly readAt?: number | null
+  readonly seenAt?: number | null
 }
 
 /** How one stored cross-application reference currently reads. */
@@ -54,6 +64,7 @@ interface Source {
   name: string
   url: string
   enabled: boolean
+  needRead: boolean
   intervalMs: number
   repo?: string
   removed: boolean
@@ -63,6 +74,7 @@ interface Source {
   version: number
   entryCount: number
   unreadCount: number
+  needReadCount: number
   latestAt?: number
 }
 
@@ -74,8 +86,8 @@ interface Settings {
   feedRefreshMs: number
 }
 
-interface Counts { unread: number; unseen: number; saved: number; all: number }
-interface ListResult { entries: Entry[]; total: number; filteredUnread?: number; counts: Counts }
+interface Counts { unread: number; needRead: number; unseen: number; saved: number; all: number }
+interface ListResult { entries: Entry[]; total: number; filteredUnread?: number; filteredNeedRead?: number; counts: Counts }
 interface Group {
   sourceId?: string
   name: string
@@ -84,11 +96,12 @@ interface Group {
   enabled: boolean
   total: number
   unread: number
+  needRead: number
   latestAt: number
   entries: Entry[]
   hasMore: boolean
 }
-interface GroupsResult { groups: Group[]; total: number; filteredUnread?: number; totalGroups: number; counts: Counts }
+interface GroupsResult { groups: Group[]; total: number; filteredUnread?: number; filteredNeedRead?: number; totalGroups: number; counts: Counts }
 interface SourcesResult { sources: Source[]; health: { total: number; ok: number; error: number; paused: number } }
 
 type Outcome = Awaited<ReturnType<ApplicationViewProps['call']>>
@@ -102,7 +115,7 @@ function plainSummary(text: string): string {
     .trim()
 }
 function permissionRefusal(outcome: Outcome): boolean {
-  return outcome.status === 'failed' && hasAppCode(outcome, 'app.capability-not-approved')
+  return outcome.status === 'failed' && hasAppCode(outcome, 'capability-not-approved')
 }
 function errorText(outcome: Outcome, fallback: string, t: InboxTranslate): string {
   return permissionRefusal(outcome) ? t('view.saveNoPermission') : (outcomeMessage(outcome) ?? fallback)
@@ -165,9 +178,9 @@ export function InboxPage({ locale, ...props }: InboxPageProps) {
 }
 
 /** The inbox page: inbox / saved / sources, a reader and the small management dialogs. */
-export function InboxView({ call, running, onChanged, pageContext, registerLeaveGuard, route, ui, t, language = 'zh', navigation, resolveObject, openManagement }: InboxViewProps & { language?: string }) {
+export function InboxView({ call, running, onChanged, pageContext, registerLeaveGuard, route, ui, viewport, t, language = 'zh', navigation, resolveObject, openManagement }: InboxViewProps & { language?: string }) {
   const [tab, setTab] = useUiChoice<Tab>(ui, 'tab', ['inbox', 'saved', 'sources'], 'inbox')
-  const [filter, setFilter] = useUiChoice<Filter>(ui, 'filter', ['all', 'unread'], 'all')
+  const [filter, setFilter] = useUiChoice<Filter>(ui, 'filter', ['all', 'need', 'unread'], 'all')
   const [layout, setLayout] = useUiChoice<Layout>(ui, 'layout', ['source', 'time'], 'source')
   const [sourceFilter, setSourceFilter] = useUiField<string>(ui, 'sourceFilter', '', (value): value is string => typeof value === 'string')
   const [collapsedGroups, setCollapsedGroups] = useUiField<Record<string, boolean>>(ui, 'collapsedGroups', {}, (value): value is Record<string, boolean> => {
@@ -180,28 +193,34 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
   const [entries, setEntries] = useState<Entry[]>([])
   const [groups, setGroups] = useState<Group[]>([])
   const [entriesLoaded, setEntriesLoaded] = useState(false)
+  useViewportReport(viewport, `inbox:${tab}`, entriesLoaded)
   const [sourcesLoaded, setSourcesLoaded] = useState(false)
-  const [readFailure, setReadFailure] = useState<{ readonly kind: FailureKind; readonly code?: string; readonly message?: string }>()
-  const [listFailure, setListFailure] = useState<{ readonly code?: string; readonly message?: string }>()
+  const [readFailure, setReadFailure] = useState<{ readonly kind: FailureKind } & FailureDetail>()
+  const [listFailure, setListFailure] = useState<FailureDetail>()
   const entriesLoadedRef = useRef(false)
   entriesLoadedRef.current = entriesLoaded
   const entriesRef = useRef<Entry[]>([])
   entriesRef.current = entries
   const [total, setTotal] = useState(0)
   const [filteredUnread, setFilteredUnread] = useState(0)
+  const [filteredNeedRead, setFilteredNeedRead] = useState(0)
   const [loadingMore, setLoadingMore] = useState(false)
+  const [loadingGroup, setLoadingGroup] = useState<string>()
   const requestEpoch = useRef(0)
-  const [counts, setCounts] = useState<Counts>({ unread: 0, unseen: 0, saved: 0, all: 0 })
+  const [counts, setCounts] = useState<Counts>({ unread: 0, needRead: 0, unseen: 0, saved: 0, all: 0 })
   const [selected, setSelected] = useState<string>()
   const readerRef = useRef<HTMLElement>(null)
   const listRef = useRef<HTMLElement>(null)
   const rowsRef = useRef<HTMLDivElement>(null)
+  const pageRef = useRef<HTMLDivElement>(null)
+  useScrollMemory(rowsRef, { key: `inbox:${tab}:${layout}`, ready: entriesLoaded })
   const rowRefs = useRef(new Map<string, HTMLButtonElement>())
   /** The next successful first open asks for focus in the reader. */
   const focusReader = useRef(false)
   /** The list row a reader close should return focus to. */
-  const returnFocus = useRef<string>()
+  const returnFocus = useRef<string | undefined>(undefined)
   const [groupMenu, setGroupMenu] = useState<string>()
+  const [sourceMenu, setSourceMenu] = useState<string>()
   const searchActive = search.trim() !== ''
   const grouped = tab === 'inbox' && layout === 'source' && !searchActive
   const allCollapsed = groups.length > 0 && groups.every(group => collapsedGroups[groupKeyOf(group)] === true)
@@ -213,40 +232,43 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
   const [sources, setSources] = useState<Source[]>([])
   const [health, setHealth] = useState({ total: 0, ok: 0, error: 0, paused: 0 })
   const [settings, setSettings] = useState<Settings>()
+  const [settingsDraft, setSettingsDraft] = useState<Settings>()
   const [settingsError, setSettingsError] = useState<string>()
   const [error, setError] = useState<string>()
   const [sourceError, setSourceError] = useState<string>()
+  const [sourceReadFailure, setSourceReadFailure] = useState<{ readonly kind: FailureKind } & FailureDetail>()
+  const sourcesReadOnce = useRef(false)
   const [permissionDenied, setPermissionDenied] = useState(false)
-  const [notice, setNotice] = useState<string>()
+  const { notice, notify, dismiss } = useNotice()
+  const toast = useCallback((text: string): void => {
+    notify({ text, anchor: { 'data-inbox-notice': '' } })
+  }, [notify])
   const [taskLink, setTaskLink] = useState<LinkInfo>()
   const [noteLink, setNoteLink] = useState<LinkInfo>()
   const [linking, setLinking] = useState(false)
   const linkTicket = useRef(0)
-  const entryRef = useRef<Entry>()
+  const entryRef = useRef<Entry | undefined>(undefined)
   entryRef.current = entry
   const [dialog, setDialog] = useState<DialogKind>()
-  const dialogRef = useRef<HTMLDivElement>(null)
-  const closeDialog = useCallback(() => { setDialog(undefined) }, [])
-  useModalFocus(dialog !== undefined, dialogRef, closeDialog)
-  const [draft, setDraft] = useState({ url: '', title: '', kind: 'rss', name: '', repo: '', interval: '', opml: '' })
+  const closeDialog = useCallback(() => { setDialog(undefined); setSettingsDraft(undefined) }, [])
+  const dialogTitle = dialog === undefined
+    ? undefined
+    : dialog === 'link' ? t('view.addLinkTitle')
+      : dialog === 'source' ? t('view.addSourceTitle')
+        : dialog === 'sourceEdit' ? t('view.editSourceTitle')
+          : dialog === 'opml' ? t('view.opmlTitle')
+            : t('view.settings')
+  const [draft, setDraft] = useState({ url: '', title: '', kind: 'rss', name: '', repo: '', interval: '', opml: '', needRead: true })
   const [dialogError, setDialogError] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [removeTarget, setRemoveTarget] = useState<Source>()
   const [editTarget, setEditTarget] = useState<Source>()
-  const [editDraft, setEditDraft] = useState({ name: '', interval: '' })
+  const [editDraft, setEditDraft] = useState({ name: '', interval: '', needRead: true })
   const { confirm, dialog: confirmDialog } = useConfirm()
   const tRef = useRef(t)
   tRef.current = t
   const contextRef = useRef(pageContext)
   contextRef.current = pageContext
-
-  // Success feedback is transient: a full-width banner that never leaves pushed
-  // the list down and made an old result look like the current state.
-  useEffect(() => {
-    if (notice === undefined) return undefined
-    const timer = window.setTimeout(() => { setNotice(undefined) }, 4000)
-    return () => { window.clearTimeout(timer) }
-  }, [notice])
 
   interface ListOverrides {
     tab?: Tab
@@ -264,6 +286,7 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
     const nextSearch = overrides.search ?? search
     const nextSource = overrides.sourceFilter ?? sourceFilter
     const args: Record<string, unknown> = { view: nextTab === 'saved' ? 'saved' : 'inbox' }
+    if (nextFilter === 'need') args.needRead = true
     if (nextFilter === 'unread') args.unread = true
     if (nextSource === 'manual') args.kind = 'manual'
     else {
@@ -287,32 +310,22 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
   const loadCurrent = useCallback(async (overrides: ListOverrides = {}, append = false) => {
     const useGroups = usesGroups(overrides)
     const request: Record<string, unknown> = listArgs(overrides)
-    if (useGroups) request.perGroup = 3
+    if (useGroups) request.perGroup = 5
     else if (append) request.offset = entriesRef.current.length
     const epoch = ++requestEpoch.current
     const outcome = await call(useGroups ? 'listGroups' : 'listEntries', request as never)
     if (epoch !== requestEpoch.current) return
-    const failure = failureKindOf(outcome)
-    const failed = outcome !== undefined && outcome.status !== 'success' && outcome.status !== 'cancelled'
-    const code = failed ? outcome.error?.code : undefined
-    const message = failed ? outcome.error?.message : undefined
+    const failure = outcomeFailure(outcome)
     const result = outcomeValue<ListResult | GroupsResult>(outcome)
     if (result === undefined) {
       // A refresh that cannot answer keeps the entries already read: the list
       // only becomes a ReadFailure when this page has never loaded entries.
       // The stale list gets its own local failure line with a retry.
       if (entriesLoadedRef.current) {
-        setListFailure({
-          ...(code === undefined ? {} : { code }),
-          ...(message === undefined ? {} : { message }),
-        })
+        setListFailure(failure)
         return
       }
-      setReadFailure({
-        kind: failure,
-        ...(code === undefined ? {} : { code }),
-        ...(message === undefined ? {} : { message }),
-      })
+      setReadFailure(failure)
       setError(undefined)
       return
     }
@@ -327,7 +340,8 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
       setEntries([])
       setTotal(groupedResult.total)
       setFilteredUnread(groupedResult.filteredUnread ?? groupedResult.groups.reduce((sum, group) => sum + group.unread, 0))
-      setCounts(groupedResult.counts)
+      setFilteredNeedRead(groupedResult.filteredNeedRead ?? groupedResult.groups.reduce((sum, group) => sum + (group.needRead ?? 0), 0))
+      setCounts({ ...groupedResult.counts, needRead: groupedResult.counts.needRead ?? 0 })
     } else {
       const flat = result as ListResult
       if (append) {
@@ -341,7 +355,8 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
       setGroups([])
       setTotal(flat.total)
       setFilteredUnread(flat.filteredUnread ?? flat.counts.unread)
-      setCounts(flat.counts)
+      setFilteredNeedRead(flat.filteredNeedRead ?? flat.counts.needRead ?? 0)
+      setCounts({ ...flat.counts, needRead: flat.counts.needRead ?? 0 })
     }
     setEntriesLoaded(true)
     setReadFailure(undefined)
@@ -356,18 +371,60 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
     try { await loadCurrent({}, true) } finally { setLoadingMore(false) }
   }, [entries.length, grouped, loadCurrent, loadingMore, total])
 
+  /** Append the next page to one source group; the outer list remains the only scroller. */
+  const loadGroupMore = useCallback(async (group: Group): Promise<void> => {
+    const key = groupKeyOf(group)
+    if (loadingGroup !== undefined || !group.hasMore) return
+    setLoadingGroup(key)
+    const request: Record<string, unknown> = {
+      view: 'inbox',
+      ...(group.sourceId === undefined ? { kind: 'manual' } : { sourceId: group.sourceId }),
+      offset: group.entries.length,
+      limit: 10,
+      ...(filter === 'unread' ? { unread: true } : {}),
+      ...(filter === 'need' ? { needRead: true } : {}),
+    }
+    try {
+      const outcome = await call('listEntries', request as never)
+      const value = outcomeValue<ListResult>(outcome)
+      if (value === undefined) {
+        setError(errorText(outcome, tRef.current('view.failedGeneric'), tRef.current))
+        return
+      }
+      setGroups(current => current.map((candidate) => {
+        if (groupKeyOf(candidate) !== key) return candidate
+        const known = new Set(candidate.entries.map(entry => entry.id))
+        const entries = [...candidate.entries, ...value.entries.filter(entry => !known.has(entry.id))]
+        return { ...candidate, total: value.total, entries, hasMore: entries.length < value.total }
+      }))
+    } catch {
+      setError(tRef.current('view.failedGeneric'))
+    } finally {
+      setLoadingGroup(undefined)
+    }
+  }, [call, filter, loadingGroup])
+
   const loadSources = useCallback(async () => {
     const outcome = await call('listSources', { includeRemoved: true })
     const value = outcomeValue<SourcesResult>(outcome)
     setSourcesLoaded(true)
     if (value === undefined) {
-      if (failureKindOf(outcome) === 'not-approved') { setSourceError(undefined); return }
-      setSourceError(outcomeMessage(outcome) ?? tRef.current('view.loadFailed'))
+      // A failed FIRST read is not "0 sources": it gets its own state on the
+      // sources tab. A refresh that fails keeps the sources already read and
+      // reports the failure inline, like the entry list does.
+      if (sourcesReadOnce.current) {
+        setSourceError(outcomeMessage(outcome) ?? tRef.current('view.loadFailed'))
+        return
+      }
+      setSourceReadFailure(outcomeFailure(outcome))
+      setSourceError(undefined)
       return
     }
+    sourcesReadOnce.current = true
     setSources(value.sources)
     setHealth(value.health)
     setSourceError(undefined)
+    setSourceReadFailure(undefined)
   }, [call])
 
   const loadSettings = useCallback(async () => {
@@ -392,6 +449,12 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
   }, [tab, loadCurrent])
   useEffect(() => { void loadSources() }, [loadSources])
   useEffect(() => { void loadSettings() }, [loadSettings])
+  // The settings dialog edits a draft: Cancel (or closing) never writes the
+  // saved object, and the saved values are copied on open.
+  useEffect(() => {
+    if (dialog !== 'settings') return
+    setSettingsDraft(current => current ?? settings)
+  }, [dialog, settings])
   useEffect(() => onChanged(() => {
     if (viewRef.current.tab !== 'sources') void loadCurrent()
     void loadSources()
@@ -400,7 +463,7 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
   // would land the reader in the middle (or the end) of the new result set.
   useEffect(() => {
     if (rowsRef.current !== null) rowsRef.current.scrollTop = 0
-  }, [tab, filter, kind, search, sourceFilter, layout])
+  }, [filter, kind, search, sourceFilter])
   useEffect(() => {
     if (entry === undefined) { contextRef.current.report({ label: tRef.current('view.inbox') }); return undefined }
     return contextRef.current.report({
@@ -415,12 +478,18 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
     return registerLeaveGuard(() => true)
   }, [registerLeaveGuard])
 
-  const patchEntry = useCallback((id: string, patch: Partial<Entry>) => {
-    setEntry(current => current !== undefined && current.id === id ? { ...current, ...patch } : current)
-    setEntries(current => current.map(item => item.id === id ? { ...item, ...patch } : item))
+  const patchEntry = useCallback((id: string, patch: EntryPatch) => {
+    const merge = (item: Entry): Entry => {
+      const next: Entry = { ...item, ...patch } as Entry
+      if (patch.readAt === null) delete next.readAt
+      if (patch.seenAt === null) delete next.seenAt
+      return next
+    }
+    setEntry(current => current !== undefined && current.id === id ? merge(current) : current)
+    setEntries(current => current.map(item => item.id === id ? merge(item) : item))
     setGroups(current => current.map(group => ({
       ...group,
-      entries: group.entries.map(item => item.id === id ? { ...item, ...patch } : item),
+      entries: group.entries.map(item => item.id === id ? merge(item) : item),
     })))
   }, [])
 
@@ -459,14 +528,59 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
   const syncEntryRef = useRef(syncEntryVisibility)
   syncEntryRef.current = syncEntryVisibility
 
-  const opening = useRef<string>()
+  /** Apply one read/unread result to the row, the reader and every count. */
+  const applyEntryRead = useCallback((target: Entry, read: boolean): void => {
+    const wasUnread = target.readAt === undefined
+    const sourceNeed = target.sourceId === undefined
+      ? true
+      : (sources.find(candidate => candidate.id === target.sourceId)?.needRead ?? true)
+    const needRead = target.needReadOverride ?? target.needRead ?? sourceNeed
+    const next: Entry = { ...target, needRead }
+    const readAt = read ? Date.now() : null
+    if (readAt === null) delete next.readAt
+    else {
+      next.readAt = readAt
+      next.seenAt = next.seenAt ?? readAt
+    }
+    patchEntry(target.id, {
+      readAt,
+      ...(next.seenAt === undefined ? {} : { seenAt: next.seenAt }),
+      needRead,
+    })
+    const isUnread = !read
+    const unreadDelta = wasUnread === isUnread ? 0 : (isUnread ? 1 : -1)
+    const needDelta = needRead ? unreadDelta : 0
+    if (unreadDelta !== 0) {
+      setCounts(current => ({
+        ...current,
+        unread: Math.max(0, current.unread + unreadDelta),
+        ...(needDelta === 0 ? {} : { needRead: Math.max(0, current.needRead + needDelta) }),
+      }))
+      setFilteredUnread(current => Math.max(0, current + unreadDelta))
+      if (needDelta !== 0) setFilteredNeedRead(current => Math.max(0, current + needDelta))
+    }
+    syncEntryRef.current(next)
+  }, [patchEntry, sources])
+
+  /** Apply one favorite result to the row, the reader and the saved count. */
+  const applyEntryFavorite = useCallback((target: Entry, favoriteNext: boolean): void => {
+    patchEntry(target.id, { favorite: favoriteNext })
+    setCounts(current => ({ ...current, saved: Math.max(0, current.saved + (favoriteNext ? 1 : -1)) }))
+    syncEntryRef.current({ ...target, favorite: favoriteNext })
+  }, [patchEntry])
+
+  const opening = useRef<string | undefined>(undefined)
+  /** The newest open request; a slower getEntry must not replace a newer reader. */
+  const openSeq = useRef(0)
   const open = useCallback(async (id: string, moveFocus = true): Promise<{ readonly ok: boolean; readonly missing: boolean }> => {
+    const seq = ++openSeq.current
     opening.current = id
     setSelected(id)
     setEntry(undefined)
     setReaderError(undefined)
     try {
       const outcome = await call('getEntry', { id })
+      if (seq !== openSeq.current) return { ok: false, missing: false }
       const value = outcomeValue<Entry>(outcome)
       if (value === undefined) {
         setReaderError(outcomeMessage(outcome) ?? tRef.current('view.loadFailed'))
@@ -482,21 +596,17 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
       // immediately, while the reader keeps its copy of the entry.
       if (value.readAt === undefined) {
         const read = await call('markRead', { ids: [id], read: true })
-        if (read.status === 'success') {
-          const readAt = Date.now()
-          const next = { ...value, readAt, seenAt: value.seenAt ?? readAt }
-          patchEntry(id, { readAt, seenAt: next.seenAt })
-          setCounts(current => ({ ...current, unread: Math.max(0, current.unread - 1) }))
-          setFilteredUnread(current => Math.max(0, current - 1))
-          if (viewRef.current.grouped) void loadCurrent()
-          else syncEntryRef.current(next)
-        }
+        if (read.status === 'success') applyEntryRead(value, true)
       }
       return { ok: true, missing: false }
     } finally {
       if (opening.current === id) opening.current = undefined
     }
-  }, [call, loadCurrent, patchEntry])
+  }, [applyEntryRead, call])
+
+  useEffect(() => {
+    if (selected === undefined) openSeq.current += 1
+  }, [selected])
 
   useEffect(() => {
     if (selected === undefined || entry !== undefined || readerError !== undefined) return
@@ -514,13 +624,13 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
     if (route?.appId !== 'inbox' || target === undefined || target.kind !== 'entry') return
     if (target.appId !== undefined && target.appId !== 'inbox') return
     if (route.view === 'inbox' || route.view === 'saved' || route.view === 'sources') setTab(route.view)
-    setNotice(undefined)
+    dismiss()
     void open(target.id).then((result) => {
       if (result.ok || !result.missing) return
       setReaderError(undefined)
       setEntry(undefined)
       setSelected(undefined)
-      setNotice(tRef.current('view.recordGone'))
+      toast(tRef.current('view.recordGone'))
     })
   }, [route, open])
 
@@ -552,6 +662,8 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
     setEntry(undefined)
     setReaderError(undefined)
   }
+
+  usePageEscape(entry !== undefined || selected !== undefined, pageRef, closeReader)
 
   const resolveLink = useCallback(async (ref: ObjectRefValue): Promise<LinkInfo> => {
     if (resolveObject === undefined) return { state: 'unknown' }
@@ -621,11 +733,10 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
     const value = outcomeValue<{ started: boolean; sources: number; taskId?: string }>(outcome)
     setBusy(false)
     if (outcome.status !== 'success') { setPermissionDenied(permissionRefusal(outcome)); setError(errorText(outcome, tRef.current('view.failedGeneric'), tRef.current)); return }
-    setNotice(value?.started === true
+    toast(value?.started === true
       ? t('view.refreshStarted', { count: String(value.sources) })
       : value?.taskId !== undefined ? t('view.refreshRunning') : t('view.noRefreshableSources'))
-    await loadCurrent()
-    await loadSources()
+    await Promise.all([loadCurrent(), loadSources()])
   }
 
   const toggleRead = async (): Promise<void> => {
@@ -634,18 +745,7 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
     const read = entry.readAt === undefined
     const outcome = await call('markRead', { ids: [entry.id], read })
     if (outcome.status !== 'success') { setPermissionDenied(permissionRefusal(outcome)); setError(errorText(outcome, t('view.failedGeneric'), t)); return }
-    const next = { ...entry }
-    if (read) {
-      const now = Date.now()
-      next.readAt = now
-      next.seenAt = next.seenAt ?? now
-    } else delete next.readAt
-    replaceEntry(next)
-    const delta = read ? -1 : 1
-    setCounts(current => ({ ...current, unread: Math.max(0, current.unread + delta) }))
-    setFilteredUnread(current => Math.max(0, current + delta))
-    if (viewRef.current.grouped) void loadCurrent()
-    else syncEntryRef.current(next)
+    applyEntryRead(entry, read)
   }
 
   const favorite = async (): Promise<void> => {
@@ -654,10 +754,53 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
     const favoriteNext = !entry.favorite
     const outcome = await call('favorite', { id: entry.id, favorite: favoriteNext })
     if (outcome.status !== 'success') { setPermissionDenied(permissionRefusal(outcome)); setError(errorText(outcome, t('view.failedGeneric'), t)); return }
-    const next = { ...entry, favorite: favoriteNext }
-    patchEntry(entry.id, { favorite: favoriteNext })
-    setCounts(current => ({ ...current, saved: Math.max(0, current.saved + (next.favorite ? 1 : -1)) }))
-    if (!viewRef.current.grouped) syncEntryRef.current(next)
+    applyEntryFavorite(entry, favoriteNext)
+  }
+
+  /** Toggle one list row read/unread without opening it. */
+  const toggleEntryRead = async (target: Entry): Promise<void> => {
+    const read = target.readAt === undefined
+    const outcome = await call('markRead', { ids: [target.id], read })
+    if (outcome.status !== 'success') { setPermissionDenied(permissionRefusal(outcome)); setError(errorText(outcome, t('view.failedGeneric'), t)); return }
+    applyEntryRead(target, read)
+  }
+
+  /** Save one list row without opening it (the reader keeps its own toggle). */
+  const toggleEntryFavorite = async (target: Entry): Promise<void> => {
+    const favoriteNext = !target.favorite
+    const outcome = await call('favorite', { id: target.id, favorite: favoriteNext })
+    if (outcome.status !== 'success') { setPermissionDenied(permissionRefusal(outcome)); setError(errorText(outcome, t('view.failedGeneric'), t)); return }
+    applyEntryFavorite(target, favoriteNext)
+  }
+
+  /** Set one entry's need-read override (`inherit` clears it). */
+  const setReadingMode = async (mode: 'inherit' | 'need' | 'browse'): Promise<void> => {
+    /* v8 ignore next -- the control renders only for an open entry */
+    if (entry === undefined) return
+    const sourceNeed = entry.sourceId === undefined
+      ? true
+      : (sources.find(candidate => candidate.id === entry.sourceId)?.needRead ?? true)
+    const before = entry.needReadOverride ?? sourceNeed
+    const needRead = mode === 'inherit' ? null : mode === 'need'
+    const outcome = await call('setNeedRead', { id: entry.id, needRead })
+    if (outcome.status !== 'success') {
+      setPermissionDenied(permissionRefusal(outcome))
+      setError(errorText(outcome, t('view.failedGeneric'), t))
+      return
+    }
+    const next: Entry = { ...entry }
+    if (needRead === null) delete next.needReadOverride
+    else next.needReadOverride = needRead
+    next.needRead = needRead ?? sourceNeed
+    replaceEntry(next)
+    const after = needRead ?? sourceNeed
+    if (entry.readAt === undefined && before !== after) {
+      const delta = after ? 1 : -1
+      setCounts(current => ({ ...current, needRead: Math.max(0, current.needRead + delta) }))
+      setFilteredNeedRead(current => Math.max(0, current + delta))
+    }
+    if (viewRef.current.grouped) void loadCurrent()
+    else syncEntryRef.current(next)
   }
 
   /** The label one source filter/group uses, with a safe fallback for a removed row. */
@@ -723,16 +866,15 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
       return
     }
     const changed = outcomeValue<{ changed: number }>(outcome)?.changed ?? unread
-    setNotice(t('view.markedSourceRead', { count: String(changed) }))
+    toast(t('view.markedSourceRead', { count: String(changed) }))
     if (entryRef.current?.sourceId === sourceId && entryRef.current.readAt === undefined) {
       const now = Date.now()
       patchEntry(entryRef.current.id, { readAt: now, seenAt: entryRef.current.seenAt ?? now })
     }
     if (viewRef.current.tab !== 'sources') {
-      await loadCurrent()
+      await Promise.all([loadCurrent(), loadSources()])
       focusListIfLost()
-    }
-    await loadSources()
+    } else await loadSources()
   }
 
   const clearSourceEntries = async (sourceId: string, name: string, total: number): Promise<void> => {
@@ -752,17 +894,16 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
       return
     }
     const removed = outcomeValue<{ removed: number }>(outcome)?.removed ?? total
-    setNotice(t('view.clearedEntries', { count: String(removed) }))
+    toast(t('view.clearedEntries', { count: String(removed) }))
     if (entryRef.current?.sourceId === sourceId) {
       setSelected(undefined)
       setEntry(undefined)
       setReaderError(undefined)
     }
     if (viewRef.current.tab !== 'sources') {
-      await loadCurrent()
+      await Promise.all([loadCurrent(), loadSources()])
       focusListIfLost()
-    }
-    await loadSources()
+    } else await loadSources()
   }
 
   const markGroupRead = async (group: Group): Promise<void> => {
@@ -811,7 +952,7 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
       }
       const outcome = await call(replace ? 'reconvertToTask' : 'saveToTask', { id: target.id })
       if (outcome.status !== 'success') { setPermissionDenied(permissionRefusal(outcome)); setError(errorText(outcome, t('view.taskFailed'), t)); return }
-      setNotice(t('view.taskDone'))
+      toast(t('view.taskDone'))
       await open(target.id, false)
     } finally { setLinking(false) }
   }
@@ -836,7 +977,7 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
       }
       const outcome = await call(replace ? 'reconvertToNote' : 'saveToNote', { id: target.id })
       if (outcome.status !== 'success') { setPermissionDenied(permissionRefusal(outcome)); setError(errorText(outcome, t('view.noteFailed'), t)); return }
-      setNotice(t('view.noteDone'))
+      toast(t('view.noteDone'))
       await open(target.id, false)
     } finally { setLinking(false) }
   }
@@ -854,7 +995,7 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
     setBusy(false)
     if (outcome.status !== 'success') { setDialogError(errorText(outcome, t('view.failedGeneric'), t)); return }
     setDialog(undefined)
-    setNotice(t('view.linkAdded'))
+    toast(t('view.linkAdded'))
     setDraft(current => ({ ...current, url: '', title: '' }))
     await loadCurrent()
   }
@@ -867,14 +1008,15 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
       url: draft.url.trim() || undefined,
       name: draft.name.trim() || undefined,
       repo: draft.repo.trim() || undefined,
+      needRead: draft.needRead,
       ...(draft.interval.trim() === '' ? {} : { intervalMs: Number(draft.interval) * 60_000 }),
     } as never)
     setBusy(false)
     if (outcome.status !== 'success') { setDialogError(errorText(outcome, t('view.failedGeneric'), t)); return }
     const created = outcomeValue<Source>(outcome)
     setDialog(undefined)
-    setNotice(t('view.addedSource'))
-    setDraft(current => ({ ...current, url: '', name: '', repo: '', interval: '' }))
+    toast(t('view.addedSource'))
+    setDraft(current => ({ ...current, url: '', name: '', repo: '', interval: '', needRead: true }))
     await loadSources()
     if (created !== undefined) {
       const started = await call('refresh', { sourceId: created.id })
@@ -885,7 +1027,11 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
   /** Open one source's edit dialog; an empty interval field means "follow the settings". */
   const openSourceEdit = (source: Source): void => {
     setEditTarget(source)
-    setEditDraft({ name: source.name, interval: source.intervalMs > 0 ? String(Math.round(source.intervalMs / 60_000)) : '' })
+    setEditDraft({
+      name: source.name,
+      interval: source.intervalMs > 0 ? String(Math.round(source.intervalMs / 60_000)) : '',
+      needRead: source.needRead,
+    })
     setDialogError(undefined)
     setDialog('sourceEdit')
   }
@@ -899,6 +1045,7 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
       expectedVersion: editTarget.version,
       patch: {
         name: editDraft.name.trim(),
+        needRead: editDraft.needRead,
         // Empty clears the override (`0`), so the source returns to the family
         // setting instead of being pinned to whatever it was created with.
         intervalMs: editDraft.interval.trim() === '' ? 0 : Number(editDraft.interval) * 60_000,
@@ -908,17 +1055,30 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
     if (outcome.status !== 'success') { setDialogError(errorText(outcome, t('view.failedGeneric'), t)); return }
     setDialog(undefined)
     setEditTarget(undefined)
-    setNotice(t('view.updatedSource'))
-    await loadSources()
-    if (viewRef.current.tab !== 'sources') await loadCurrent()
+    toast(t('view.updatedSource'))
+    if (viewRef.current.tab !== 'sources') await Promise.all([loadSources(), loadCurrent()])
+    else await loadSources()
   }
 
   const toggleSource = async (source: Source): Promise<void> => {
     const outcome = await call('updateSource', { id: source.id, expectedVersion: source.version, patch: { enabled: !source.enabled } })
     if (outcome.status !== 'success') { setPermissionDenied(permissionRefusal(outcome)); setError(errorText(outcome, t('view.failedGeneric'), t)); return }
-    setNotice(t('view.updatedSource'))
-    await loadSources()
-    if (viewRef.current.tab !== 'sources') await loadCurrent()
+    toast(t('view.updatedSource'))
+    if (viewRef.current.tab !== 'sources') await Promise.all([loadSources(), loadCurrent()])
+    else await loadSources()
+  }
+
+  /** Flip one source between "need read" and "browse only". */
+  const toggleSourceNeedRead = async (source: Source): Promise<void> => {
+    const outcome = await call('updateSource', {
+      id: source.id,
+      expectedVersion: source.version,
+      patch: { needRead: source.needRead === false },
+    })
+    if (outcome.status !== 'success') { setPermissionDenied(permissionRefusal(outcome)); setError(errorText(outcome, t('view.failedGeneric'), t)); return }
+    toast(t('view.updatedSource'))
+    if (viewRef.current.tab !== 'sources') await Promise.all([loadSources(), loadCurrent()])
+    else await loadSources()
   }
 
   const removeSource = async (source: Source): Promise<void> => {
@@ -929,15 +1089,15 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
       return
     }
     setRemoveTarget(undefined)
-    setNotice(t('view.removedSource'))
-    await loadSources()
-    if (viewRef.current.tab !== 'sources') await loadCurrent()
+    toast(t('view.removedSource'))
+    if (viewRef.current.tab !== 'sources') await Promise.all([loadSources(), loadCurrent()])
+    else await loadSources()
   }
 
   const refreshSource = async (source: Source): Promise<void> => {
     const outcome = await call('refresh', { sourceId: source.id })
     if (outcome.status !== 'success') { setPermissionDenied(permissionRefusal(outcome)); setError(errorText(outcome, t('view.failedGeneric'), t)); return }
-    setNotice(t('view.sourceRefreshed'))
+    toast(t('view.sourceRefreshed'))
     await loadSources()
   }
 
@@ -948,7 +1108,7 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
     if (outcome.status !== 'success') { setDialogError(errorText(outcome, t('view.failedGeneric'), t)); return }
     const value = outcomeValue<{ added: number; skipped: number; invalid: number }>(outcome)!
     setDialog(undefined)
-    setNotice(t('view.opmlDone', { added: String(value.added), skipped: String(value.skipped), invalid: String(value.invalid) }))
+    toast(t('view.opmlDone', { added: String(value.added), skipped: String(value.skipped), invalid: String(value.invalid) }))
     await loadSources()
     // Imported sources start due; collecting immediately avoids an empty inbox
     // that looks broken until the next scheduler tick.
@@ -957,13 +1117,13 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
 
   const submitSettings = async (): Promise<void> => {
     /* v8 ignore next -- these handlers render only for an open entry/dialog */
-    if (settings === undefined) return
+    if (settingsDraft === undefined) return
     const patch: Record<string, unknown> = {
-      retentionDays: settings.retentionDays,
-      maxEntries: settings.maxEntries,
-      maxBytes: settings.maxBytes,
-      githubRefreshMs: settings.githubRefreshMs,
-      feedRefreshMs: settings.feedRefreshMs,
+      retentionDays: settingsDraft.retentionDays,
+      maxEntries: settingsDraft.maxEntries,
+      maxBytes: settingsDraft.maxBytes,
+      githubRefreshMs: settingsDraft.githubRefreshMs,
+      feedRefreshMs: settingsDraft.feedRefreshMs,
     }
     setDialogError(undefined)
     setBusy(true)
@@ -986,8 +1146,9 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
     setBusy(false)
     if (outcome.status !== 'success') { setDialogError(errorText(outcome, t('view.settingsFailed'), t)); return }
     setDialog(undefined)
+    setSettingsDraft(undefined)
     setSettings(outcomeValue<Settings>(outcome))
-    setNotice(preview.removedEntries > 0
+    toast(preview.removedEntries > 0
       ? t('view.settingsPruned', { count: String(preview.removedEntries) })
       : t('view.settingsSaved'))
     if (viewRef.current.tab !== 'sources') await loadCurrent()
@@ -1003,8 +1164,15 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
     ? t('view.sourceManual')
     : sourceFilter.startsWith('source:') ? sourceName(sourceFilter.slice('source:'.length)) : ''
   const externalHref = entry === undefined ? undefined : safeHrefForExternal(entry.url)
+  const entrySource = entry === undefined || entry.sourceId === undefined
+    ? undefined
+    : sources.find(candidate => candidate.id === entry.sourceId)
+  const sourceNeedRead = entrySource?.needRead ?? true
+  const readingMode: 'inherit' | 'need' | 'browse' = entry?.needReadOverride === undefined
+    ? 'inherit'
+    : entry.needReadOverride ? 'need' : 'browse'
   const tabs = [
-    { id: 'inbox', label: t('view.inbox'), suffix: counts.unread > 0 ? <span className={css.badge}>{counts.unread}</span> : undefined },
+    { id: 'inbox', label: t('view.inbox'), suffix: counts.needRead > 0 ? <span className={css.badge} title={t('view.needReadBadge', { count: String(counts.needRead) })} data-inbox-need-badge>{counts.needRead}</span> : undefined },
     { id: 'saved', label: t('view.saved'), suffix: counts.saved > 0 ? <span className={css.badge}>{counts.saved}</span> : undefined },
     { id: 'sources', label: t('view.sources'), suffix: health.error > 0 ? <span className={`${css.badge} ${css.errorBadge}`} data-inbox-source-errors>{health.error}</span> : undefined },
   ]
@@ -1042,19 +1210,20 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
   }
 
   const renderEntry = (item: Entry, compact: boolean) => (
-    <button
-      key={item.id}
-      type="button"
-      ref={(element) => {
-        if (element === null) rowRefs.current.delete(item.id)
-        else rowRefs.current.set(item.id, element)
-      }}
-      className={`${css.entry} ${compact ? css.entryCompact : ''} ${item.id === selected ? css.entryActive : ''}`}
-      onClick={() => { void open(item.id) }}
-      aria-current={item.id === selected ? 'true' : undefined}
-      data-inbox-entry={item.id}
-      data-inbox-entry-compact={compact ? 'true' : undefined}
-    >
+    <div key={item.id} className={`${css.entryRow} ${item.id === selected ? css.entryRowActive : ''}`} data-inbox-entry-row={item.id}>
+      <button
+        type="button"
+        ref={(element) => {
+          if (element === null) rowRefs.current.delete(item.id)
+          else rowRefs.current.set(item.id, element)
+        }}
+        className={`${css.entry} ${compact ? css.entryCompact : ''} ${item.id === selected ? css.entryActive : ''}`}
+        onClick={() => { void open(item.id) }}
+        aria-current={item.id === selected ? 'true' : undefined}
+        data-inbox-entry={item.id}
+        data-inbox-entry-need-read={item.needRead === true ? 'true' : 'false'}
+        data-inbox-entry-compact={compact ? 'true' : undefined}
+      >
       {compact ? null : (
         <span className={css.entryTop}>
           {sourceFilter === '' ? <span className={css.sourceSmall}>{sourceName(item.sourceId)}</span> : null}
@@ -1066,10 +1235,36 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
       {compact ? null : <span className={css.entrySummary}>{plainSummary(item.summary)}</span>}
       <span className={css.entryFoot}>
         {item.readAt === undefined ? <><span className={css.unreadDot} aria-hidden="true" /><span className={css.srOnly}>{t('view.unreadLabel')}</span></> : null}
-        {item.favorite ? <><span className={css.star} aria-hidden="true">★</span><span className={css.srOnly}>{t('view.favorite')}</span></> : null}
+        {item.readAt === undefined && item.needRead === true ? <span className={css.needTag}>{t('view.needReadTag')}</span> : null}
+        {item.readAt === undefined && item.needRead === false ? <span className={css.browseTag}>{t('view.browseTag')}</span> : null}
         {compact ? <><span className={css.spacer} /><span className={css.meta}>{when(item.publishedAt ?? item.fetchedAt, language)}</span></> : null}
+        </span>
+      </button>
+      <span className={css.entryActions}>
+        <button
+          type="button"
+          className={css.entryAction}
+          aria-label={item.favorite ? t('view.unfavorite') : t('view.favorite')}
+          aria-pressed={item.favorite}
+          title={item.favorite ? t('view.unfavorite') : t('view.favorite')}
+          onClick={() => { void toggleEntryFavorite(item) }}
+          data-inbox-entry-favorite={item.id}
+        >
+          {item.favorite ? '★' : '☆'}
+        </button>
+        <button
+          type="button"
+          className={css.entryAction}
+          aria-label={item.readAt === undefined ? t('view.markRead') : t('view.markUnread')}
+          aria-pressed={item.readAt !== undefined}
+          title={item.readAt === undefined ? t('view.markRead') : t('view.markUnread')}
+          onClick={() => { void toggleEntryRead(item) }}
+          data-inbox-entry-read={item.id}
+        >
+          ✓
+        </button>
       </span>
-    </button>
+    </div>
   )
 
   const renderSource = (source: Source) => {
@@ -1091,6 +1286,7 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
           <div className={css.sourceIdentity}>
             <strong className={css.sourceName} title={displaySourceName(source)}>{displaySourceName(source)}</strong>
             <span className={css.tag}>{source.kind}</span>
+            {source.needRead === false ? <span className={css.browseTag}>{t('view.readingBrowse')}</span> : null}
           </div>
           <span className={css.sourceStatus} data-tone={statusTone}>{status}</span>
         </div>
@@ -1098,6 +1294,12 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
         <div className={css.sourceStats} data-inbox-source-counts={source.id}>
           <span><strong>{source.entryCount}</strong> {t('view.entriesUnit')}</span>
           <span className={css.sourceStatDot}>{' · '}</span>
+          {(source.needReadCount ?? 0) > 0 ? (
+            <>
+              <span data-tone="need"><strong>{source.needReadCount}</strong> {t('view.needReadUnit')}</span>
+              <span className={css.sourceStatDot}>{' · '}</span>
+            </>
+          ) : null}
           <span data-tone={(source.unreadCount ?? 0) > 0 ? 'unread' : 'quiet'}><strong>{source.unreadCount ?? 0}</strong> {t('view.unreadUnit')}</span>
         </div>
         <div className={css.sourceFacts}>
@@ -1127,19 +1329,44 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
         <div className={css.sourceActions}>
           <div className={css.actionGroup}>
             <button type="button" className={`${css.button} ${css.buttonAccent}`} onClick={() => { openSourceEntries(source.id) }} data-inbox-source-view={source.id}>{t('view.sourceViewEntries')}</button>
-            {source.removed ? null : <button type="button" className={css.button} onClick={() => { void refreshSource(source) }} data-inbox-source-refresh={source.id}>{t('view.sourceRefresh')}</button>}
-            {(source.unreadCount ?? 0) > 0 ? <button type="button" className={css.button} onClick={() => { void markSourceReadFromCard(source) }} data-inbox-source-read={source.id}>{t('view.sourceMarkRead')}</button> : null}
+            {source.removed ? null : <button type="button" className={css.button} onClick={() => { void toggleSourceNeedRead(source) }} data-inbox-source-need-read={source.id}>{source.needRead === false ? t('view.setNeedRead') : t('view.setBrowse')}</button>}
           </div>
           <span className={css.spacer} />
           <div className={css.actionGroup}>
-            {source.removed ? null : (
-              <>
-                <button type="button" className={css.button} onClick={() => { openSourceEdit(source) }} data-inbox-source-edit={source.id}>{t('view.sourceEdit')}</button>
-                <button type="button" className={css.button} onClick={() => { void toggleSource(source) }} data-inbox-source-toggle={source.id}>{source.enabled ? t('view.sourcePause') : t('view.sourceResume')}</button>
-              </>
-            )}
-            <button type="button" className={`${css.button} ${css.buttonDanger}`} onClick={() => { void clearSourceFromCard(source) }} disabled={source.entryCount === 0} data-inbox-source-clear={source.id}>{t('view.sourceClear')}</button>
-            {source.removed ? null : <button type="button" className={`${css.button} ${css.buttonDanger}`} onClick={() => { setRemoveTarget(source) }} data-inbox-source-remove={source.id}>{t('view.sourceRemove')}</button>}
+            {source.removed ? null : <button type="button" className={css.button} onClick={() => { openSourceEdit(source) }} data-inbox-source-edit={source.id}>{t('view.sourceEdit')}</button>}
+            <Menu
+              open={sourceMenu === source.id}
+              align="end"
+              portal
+              onClose={() => { setSourceMenu(undefined) }}
+              anchor={(
+                <button
+                  type="button"
+                  className={css.groupMenu}
+                  aria-haspopup="menu"
+                  aria-expanded={sourceMenu === source.id}
+                  aria-label={t('view.sourceMore')}
+                  onClick={() => { setSourceMenu(sourceMenu === source.id ? undefined : source.id) }}
+                  data-inbox-source-menu={source.id}
+                >
+                  <IconEllipsisOutlineRegular size={16} />
+                </button>
+              )}
+            >
+              {source.removed ? null : (
+                <MenuItemButton onSelect={() => { setSourceMenu(undefined); void refreshSource(source) }}>{t('view.sourceRefresh')}</MenuItemButton>
+              )}
+              {(source.unreadCount ?? 0) > 0 ? (
+                <MenuItemButton onSelect={() => { setSourceMenu(undefined); void markSourceReadFromCard(source) }}>{t('view.sourceMarkRead')}</MenuItemButton>
+              ) : null}
+              {source.removed ? null : (
+                <MenuItemButton onSelect={() => { setSourceMenu(undefined); void toggleSource(source) }}>{source.enabled ? t('view.sourcePause') : t('view.sourceResume')}</MenuItemButton>
+              )}
+              <MenuItemButton danger disabled={source.entryCount === 0} onSelect={() => { setSourceMenu(undefined); void clearSourceFromCard(source) }}>{t('view.sourceClear')}</MenuItemButton>
+              {source.removed ? null : (
+                <MenuItemButton danger onSelect={() => { setSourceMenu(undefined); setRemoveTarget(source) }}>{t('view.sourceRemove')}</MenuItemButton>
+              )}
+            </Menu>
           </div>
         </div>
       </article>
@@ -1168,7 +1395,9 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
               </span>
               <span className={css.groupName}>{groupLabel(group)}</span>
               {group.removed ? <span className={css.tag}>{t('view.sourceRemovedTag')}</span> : !group.enabled ? <span className={css.tag}>{t('view.healthPaused')}</span> : null}
-              <span className={css.groupCount}>{group.unread > 0 ? t('view.groupUnread', { count: String(group.unread) }) : t('view.groupTotal', { count: String(group.total) })}</span>
+              <span className={css.groupCount}>{group.needRead > 0
+                ? t('view.groupNeedRead', { need: String(group.needRead), unread: String(group.unread) })
+                : group.unread > 0 ? t('view.groupUnread', { count: String(group.unread) }) : t('view.groupTotal', { count: String(group.total) })}</span>
             </button>
             {group.sourceId === undefined ? null : (
               <Menu
@@ -1206,16 +1435,33 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
           </div>
         </div>
         {collapsed ? null : (
-          <div className={css.groupEntries} id={contentId}>
-            {group.entries.map(item => renderEntry(item, true))}
-          </div>
+          <>
+            <div className={css.groupEntries} id={contentId}>
+              {group.entries.map(item => renderEntry(item, true))}
+            </div>
+            {group.hasMore ? (
+              <div className={css.groupMore}>
+                <button
+                  type="button"
+                  className={css.groupMoreButton}
+                  onClick={() => { void loadGroupMore(group) }}
+                  disabled={loadingGroup === key}
+                  data-inbox-group-more={key}
+                >
+                  {loadingGroup === key
+                    ? t('view.loadingMore')
+                    : t('view.groupLoadMore', { count: String(group.total - group.entries.length) })}
+                </button>
+              </div>
+            ) : null}
+          </>
         )}
       </section>
     )
   }
 
   return (
-    <div className={css.page} data-inbox-page>
+    <div ref={pageRef} className={css.page} data-inbox-page>
       <TabBar
         tabs={tabs}
         active={tab}
@@ -1247,7 +1493,7 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
             {tab === 'inbox' && <button type="button" className={`${css.button} ${css.primary}`} onClick={() => { void refresh() }} disabled={busy || running}>{t('view.refresh')}</button>}
             {tab === 'sources' && <button type="button" className={css.button} onClick={() => { setDialog('opml'); setDialogError(undefined) }}>{t('view.importOpml')}</button>}
             {tab === 'sources' && <button type="button" className={`${css.button} ${css.primary}`} onClick={() => { setDialog('source'); setDialogError(undefined) }}>{t('view.addSource')}</button>}
-            <button type="button" className={css.button} onClick={() => { setDialog('settings'); setDialogError(undefined) }}>{t('view.settings')}</button>
+            <button type="button" className={css.button} onClick={() => { setSettingsDraft(settings); setDialog('settings'); setDialogError(undefined) }}>{t('view.settings')}</button>
           </div>
         )}
       />
@@ -1269,8 +1515,33 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
           />
         </div>
       )}
-      {notice !== undefined && <div className={css.notice} role="status" data-inbox-notice>{notice}</div>}
       {tab === 'sources' ? (
+        !sourcesLoaded ? (
+          <EmptyState title={t('view.loading')} data-inbox-sources-loading />
+        ) : sourceReadFailure !== undefined ? (
+          sourceReadFailure.kind === 'not-approved' || sourceReadFailure.kind === 'undeclared'
+            ? <EmptyState title={t('view.sourcesNotReadTitle')} body={t('view.sourcesNotReadBody')} data-inbox-sources-failure={sourceReadFailure.kind} />
+            : (
+              <ReadFailure
+                kind={sourceReadFailure.kind}
+                title={t('view.loadFailed')}
+                detailLabel={t('view.diagnostic')}
+                {...(sourceReadFailure.code === undefined ? {} : { code: sourceReadFailure.code })}
+                {...(sourceReadFailure.message === undefined ? {} : { message: sourceReadFailure.message })}
+                data-inbox-sources-failure={sourceReadFailure.kind}
+                retry={<button type="button" className={css.button} onClick={() => { void loadSources() }} data-inbox-sources-retry>{t('view.retry')}</button>}
+              />
+            )
+        ) : activeSources.length === 0 && removedSources.length === 0 ? (
+          <div className={css.sources} data-inbox-sources>
+            <EmptyState
+              title={t('view.sourcesEmptyTitle')}
+              body={t('view.sourcesEmptyBody')}
+              action={<button type="button" className={css.button} onClick={() => { setDialog('source'); setDialogError(undefined) }} data-inbox-sources-empty-add>{t('view.emptyAddSource')}</button>}
+              data-inbox-sources-empty
+            />
+          </div>
+        ) : (
         <div className={css.sources} data-inbox-sources>
           <div className={css.sourcesSummary} data-inbox-sources-summary>
             <span className={css.sourcesTotal}>{t('view.sourcesSummary', { total: String(health.total) })}</span>
@@ -1287,15 +1558,21 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
             </section>
           ) : null}
         </div>
+        )
       ) : (
         <div className={css.body} data-inbox-body>
           <aside ref={listRef} tabIndex={-1} className={`${css.list} ${selected !== undefined ? css.listHidden : ''}`} data-inbox-list>
             <div className={css.filters}>
-              {(['all', 'unread'] as const).map(value => (
-                <button key={value} type="button" className={`${css.chip} ${filter === value ? css.chipActive : ''}`} aria-pressed={filter === value} onClick={() => { setFilter(value) }} data-inbox-filter={value}>
-                  {value === 'all' ? t('view.all') : t('view.unread')}
-                </button>
-              ))}
+              {(['all', 'need', 'unread'] as const).map((value) => {
+                const label = value === 'all' ? t('view.all') : value === 'need' ? t('view.needRead') : t('view.unread')
+                const count = value === 'need' ? counts.needRead : value === 'unread' ? counts.unread : counts.all
+                return (
+                  <button key={value} type="button" className={`${css.chip} ${filter === value ? css.chipActive : ''}`} aria-pressed={filter === value} onClick={() => { setFilter(value) }} data-inbox-filter={value}>
+                    {label}
+                    {value === 'all' || count === 0 ? null : <span className={css.filterCount} data-inbox-filter-count={value}>{count}</span>}
+                  </button>
+                )
+              })}
               <span className={css.spacer} />
               <select className={css.select} value={kind} onChange={event => { setSourceFilter(''); setKind(event.target.value) }} aria-label={t('view.kindAll')}>
                 <option value="">{t('view.kindAll')}</option>
@@ -1314,7 +1591,9 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
               <span className={css.listSummaryText}>{readFailure !== undefined
                 ? t('view.notReadSummary')
                 : tab === 'inbox'
-                  ? <>{t('view.listSummary', { total: String(total), unread: String(filteredUnread) })}{searchActive && layout === 'source' ? ` · ${t('view.searchTimeOrder')}` : ''}</>
+                  ? <>{filteredNeedRead > 0
+                      ? t('view.listSummary', { total: String(total), needRead: String(filteredNeedRead), unread: String(filteredUnread) })
+                      : t('view.listSummaryUnread', { total: String(total), unread: String(filteredUnread) })}{searchActive && layout === 'source' ? ` · ${t('view.searchTimeOrder')}` : ''}</>
                   : t('view.listSummaryPlain', { total: String(total) })}</span>
               <span className={css.listActions}>
                 {grouped && groups.length > 0 ? (
@@ -1401,16 +1680,18 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
                 <p className={css.readerWelcomeBody}>{t('view.selectHint')}</p>
               </div>
             ) : readerError !== undefined ? (
-              <EmptyState
+              <ReadFailure
+                kind="other"
                 title={t('view.readerFailed')}
-                body={readerError}
-                action={(
+                detailLabel={t('view.diagnostic')}
+                message={readerError}
+                data-inbox-reader-error
+                retry={(
                   <div className={css.actions}>
                     <button type="button" className={css.button} onClick={() => { void open(selected) }} data-inbox-reader-retry>{t('view.retry')}</button>
                     <button type="button" className={css.button} onClick={closeReader} data-inbox-reader-back>{t('view.back')}</button>
                   </div>
                 )}
-                data-inbox-reader-error
               />
             ) : entry === undefined ? (
               <EmptyState title={t('view.loading')} data-inbox-reader-loading />
@@ -1444,6 +1725,18 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
                     {externalHref !== undefined && <a className={css.button} href={externalHref} target="_blank" rel="noreferrer">{t('view.open')} ↗</a>}
                     <button type="button" className={css.button} onClick={() => { void toggleRead() }}>{entry.readAt === undefined ? t('view.markRead') : t('view.markUnread')}</button>
                     <button type="button" className={css.button} onClick={() => { void favorite() }}>{entry.favorite ? t('view.unfavorite') : t('view.favorite')}</button>
+                    <label className={css.readingMode}>
+                      <span>{t('view.readingMode')}</span>
+                      <select
+                        value={readingMode}
+                        onChange={(event) => { void setReadingMode(event.target.value as 'inherit' | 'need' | 'browse') }}
+                        data-inbox-reading-mode
+                      >
+                        <option value="inherit">{t('view.readingInherit', { mode: sourceNeedRead ? t('view.readingNeed') : t('view.readingBrowse') })}</option>
+                        <option value="need">{t('view.readingNeed')}</option>
+                        <option value="browse">{t('view.readingBrowse')}</option>
+                      </select>
+                    </label>
                   </div>
                   <span className={css.spacer} />
                   <div className={css.actionGroup}>
@@ -1477,54 +1770,55 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
       >
         <p>{t('view.confirmRemoveSource', { name: removeTarget === undefined ? '' : displaySourceName(removeTarget) })}</p>
       </Modal>
-      {dialog !== undefined && (
-        <div className={css.backdrop} role="presentation" onClick={closeDialog}>
-          <div ref={dialogRef} className={css.modal} role="dialog" aria-modal="true" aria-labelledby="inbox-dialog-title" tabIndex={-1} data-inbox-dialog={dialog} onClick={event => { event.stopPropagation() }}>
-            <div className={css.modalHead}><h2 id="inbox-dialog-title">{dialog === 'link' ? t('view.addLinkTitle') : dialog === 'source' ? t('view.addSourceTitle') : dialog === 'sourceEdit' ? t('view.editSourceTitle') : dialog === 'opml' ? t('view.opmlTitle') : t('view.settings')}</h2><button type="button" className={css.close} onClick={closeDialog} aria-label={t('view.close')}>×</button></div>
+      <Modal open={dialog !== undefined} onClose={closeDialog} title={dialogTitle ?? ''} closeLabel={t('view.close')}>
+        {dialog === undefined ? null : (
+          <div data-inbox-dialog={dialog}>
             {dialog === 'link' && (
               <div className={css.form}>
-                <label>{t('view.url')}<input autoFocus value={draft.url} onChange={event => { setDraft({ ...draft, url: event.target.value }) }} /></label>
+                <label>{t('view.url')}<input data-modal-autofocus value={draft.url} onChange={event => { setDraft({ ...draft, url: event.target.value }) }} /></label>
                 <label>{t('view.title')}<input value={draft.title} onChange={event => { setDraft({ ...draft, title: event.target.value }) }} placeholder={t('view.titleHint')} /></label>
-                <div className={css.formActions}><button type="button" className={css.button} onClick={() => { setDialog(undefined) }}>{t('view.cancel')}</button><button type="button" className={`${css.button} ${css.primary}`} onClick={() => { void submitLink() }} disabled={busy || !/^https?:\/\//u.test(draft.url.trim())}>{t('view.add')}</button></div>
+                <div className={css.formActions}><button type="button" className={css.button} onClick={closeDialog}>{t('view.cancel')}</button><button type="button" className={`${css.button} ${css.primary}`} onClick={() => { void submitLink() }} disabled={busy || !/^https?:\/\//u.test(draft.url.trim())}>{t('view.add')}</button></div>
               </div>
             )}
             {dialog === 'source' && (
               <div className={css.form}>
                 <label>{t('view.kind')}<select value={draft.kind} onChange={event => { setDraft({ ...draft, kind: event.target.value }) }}><option value="rss">RSS</option><option value="github">GitHub</option></select></label>
-                <label>{t('view.url')}<input autoFocus value={draft.url} onChange={event => { setDraft({ ...draft, url: event.target.value }) }} /></label>
+                <label>{t('view.url')}<input data-modal-autofocus value={draft.url} onChange={event => { setDraft({ ...draft, url: event.target.value }) }} /></label>
                 <label>{t('view.name')}<input value={draft.name} onChange={event => { setDraft({ ...draft, name: event.target.value }) }} /></label>
                 {draft.kind === 'github' && <label>{t('view.repo')}<input value={draft.repo} onChange={event => { setDraft({ ...draft, repo: event.target.value }) }} placeholder="owner/repo" /></label>}
                 <label>{t('view.interval')}<input type="number" min="0" value={draft.interval} onChange={event => { setDraft({ ...draft, interval: event.target.value }) }} /></label>
-                <div className={css.formActions}><button type="button" className={css.button} onClick={() => { setDialog(undefined) }}>{t('view.cancel')}</button><button type="button" className={`${css.button} ${css.primary}`} onClick={() => { void submitSource() }} disabled={busy}>{t('view.add')}</button></div>
+                <label>{t('view.readingMode')}<select value={draft.needRead ? 'need' : 'browse'} onChange={event => { setDraft({ ...draft, needRead: event.target.value === 'need' }) }} data-inbox-source-need-read-input><option value="need">{t('view.readingNeed')}</option><option value="browse">{t('view.readingBrowse')}</option></select></label>
+                <div className={css.formActions}><button type="button" className={css.button} onClick={closeDialog}>{t('view.cancel')}</button><button type="button" className={`${css.button} ${css.primary}`} onClick={() => { void submitSource() }} disabled={busy}>{t('view.add')}</button></div>
               </div>
             )}
             {dialog === 'sourceEdit' && editTarget !== undefined && (
               <div className={css.form}>
-                <label>{t('view.name')}<input autoFocus value={editDraft.name} onChange={event => { setEditDraft({ ...editDraft, name: event.target.value }) }} /></label>
+                <label>{t('view.name')}<input data-modal-autofocus value={editDraft.name} onChange={event => { setEditDraft({ ...editDraft, name: event.target.value }) }} /></label>
                 <label>{t('view.interval')}<input type="number" min="0" value={editDraft.interval} onChange={event => { setEditDraft({ ...editDraft, interval: event.target.value }) }} /></label>
-                <div className={css.formActions}><button type="button" className={css.button} onClick={() => { setDialog(undefined) }}>{t('view.cancel')}</button><button type="button" className={`${css.button} ${css.primary}`} onClick={() => { void submitSourceEdit() }} disabled={busy}>{t('view.save')}</button></div>
+                <label>{t('view.readingMode')}<select value={editDraft.needRead ? 'need' : 'browse'} onChange={event => { setEditDraft({ ...editDraft, needRead: event.target.value === 'need' }) }} data-inbox-source-edit-need-read><option value="need">{t('view.readingNeed')}</option><option value="browse">{t('view.readingBrowse')}</option></select></label>
+                <div className={css.formActions}><button type="button" className={css.button} onClick={closeDialog}>{t('view.cancel')}</button><button type="button" className={`${css.button} ${css.primary}`} onClick={() => { void submitSourceEdit() }} disabled={busy}>{t('view.save')}</button></div>
               </div>
             )}
             {dialog === 'opml' && (
               <div className={css.form}>
-                <label>{t('view.opmlLabel')}<textarea autoFocus rows={8} value={draft.opml} onChange={event => { setDraft({ ...draft, opml: event.target.value }) }} placeholder={t('view.opmlPlaceholder')} /></label>
-                <div className={css.formActions}><button type="button" className={css.button} onClick={() => { setDialog(undefined) }}>{t('view.cancel')}</button><button type="button" className={`${css.button} ${css.primary}`} onClick={() => { void submitOpml() }} disabled={busy || draft.opml.trim() === ''}>{t('view.import')}</button></div>
+                <label>{t('view.opmlLabel')}<textarea data-modal-autofocus rows={8} value={draft.opml} onChange={event => { setDraft({ ...draft, opml: event.target.value }) }} placeholder={t('view.opmlPlaceholder')} /></label>
+                <div className={css.formActions}><button type="button" className={css.button} onClick={closeDialog}>{t('view.cancel')}</button><button type="button" className={`${css.button} ${css.primary}`} onClick={() => { void submitOpml() }} disabled={busy || draft.opml.trim() === ''}>{t('view.import')}</button></div>
               </div>
             )}
-            {dialog === 'settings' && settings !== undefined && (
+            {dialog === 'settings' && settingsDraft !== undefined && (
               <div className={css.form}>
-                <label>{t('view.retentionDays')}<input type="number" value={settings.retentionDays} onChange={event => { setSettings({ ...settings, retentionDays: Number(event.target.value) }) }} /></label>
-                <label>{t('view.maxEntries')}<input type="number" value={settings.maxEntries} onChange={event => { setSettings({ ...settings, maxEntries: Number(event.target.value) }) }} /></label>
-                <label>{t('view.maxBytes')}<input type="number" value={settings.maxBytes} onChange={event => { setSettings({ ...settings, maxBytes: Number(event.target.value) }) }} /></label>
-                <label>{t('view.githubInterval')}<input type="number" value={Math.round(settings.githubRefreshMs / 60_000)} onChange={event => { setSettings({ ...settings, githubRefreshMs: Number(event.target.value) * 60_000 }) }} /></label>
-                <label>{t('view.feedInterval')}<input type="number" value={Math.round(settings.feedRefreshMs / 60_000)} onChange={event => { setSettings({ ...settings, feedRefreshMs: Number(event.target.value) * 60_000 }) }} /></label>
+                <label>{t('view.retentionDays')}<input type="number" value={settingsDraft.retentionDays} onChange={event => { setSettingsDraft({ ...settingsDraft, retentionDays: Number(event.target.value) }) }} /></label>
+                <label>{t('view.maxEntries')}<input type="number" value={settingsDraft.maxEntries} onChange={event => { setSettingsDraft({ ...settingsDraft, maxEntries: Number(event.target.value) }) }} /></label>
+                <label>{t('view.maxBytes')}<input type="number" value={settingsDraft.maxBytes} onChange={event => { setSettingsDraft({ ...settingsDraft, maxBytes: Number(event.target.value) }) }} /></label>
+                <label>{t('view.githubInterval')}<input type="number" value={Math.round(settingsDraft.githubRefreshMs / 60_000)} onChange={event => { setSettingsDraft({ ...settingsDraft, githubRefreshMs: Number(event.target.value) * 60_000 }) }} /></label>
+                <label>{t('view.feedInterval')}<input type="number" value={Math.round(settingsDraft.feedRefreshMs / 60_000)} onChange={event => { setSettingsDraft({ ...settingsDraft, feedRefreshMs: Number(event.target.value) * 60_000 }) }} /></label>
                 <div className={css.formActions}>
-                  <button type="button" className={css.button} onClick={() => { setDialog(undefined) }}>{t('view.cancel')}</button>
+                  <button type="button" className={css.button} onClick={() => { closeDialog() }}>{t('view.cancel')}</button>
                   <button type="button" className={`${css.button} ${css.primary}`} onClick={() => { void submitSettings() }} disabled={busy}>{t('view.saveSettings')}</button>
                 </div>
               </div>
             )}
-            {dialog === 'settings' && settings === undefined ? (
+            {dialog === 'settings' && settingsDraft === undefined ? (
               settingsError === undefined
                 ? <div className={css.form} data-inbox-settings-loading><p>{t('view.loading')}</p></div>
                 : (
@@ -1539,8 +1833,9 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
             ) : null}
             {dialogError !== undefined && <LocalFailure title={t('view.failedGeneric')} message={dialogError} detailLabel={t('view.diagnostic')} data-inbox-dialog-error />}
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
+      <NoticeLayer items={notice === undefined ? [] : [notice]} label={t('view.notices')} />
       {confirmDialog}
     </div>
   )

@@ -9,15 +9,15 @@
  * production runtime.
  */
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import ApplicationBridge from '../src/index.ts'
+import ApplicationBridge, { developmentSourceRootOf, sourceCheckoutRoot } from '../src/index.ts'
 import { AppError, apply as applyRuntime } from '@matrix1001/dsh-application-harness-runtime'
 import type { JsonValue } from '@matrix1001/dsh-application-harness-host-bridge/client'
-import { brokenApp, demoApp, host, openDemoApp, secretApp, settle, waitFor } from './harness.ts'
+import { brokenApp, demoApp, host, openDemoApp, secretApp, seedConversation, seedDevelopment, settle, waitFor } from './harness.ts'
 
 describe('the application rows', () => {
   it('lists every application with its ops, exposure, status and start failure', async () => {
@@ -150,7 +150,7 @@ describe('the call path', () => {
 
     // The caller's own signal cancels a cooperative operation.
     const controller = new AbortController()
-    const pending = bridge.call('demo', 'slow', {}, undefined, controller.signal)
+    const pending = bridge.call('demo', 'slow', {}, undefined, undefined, controller.signal)
     await settle()
     controller.abort()
     await expect(pending).resolves.toMatchObject({ status: 'cancelled' })
@@ -322,99 +322,40 @@ describe('lifecycle', () => {
 })
 
 describe('application conversation linkage', () => {
-  it('marks a Session only when a scoped bridge is mounted, and validates the page pointer', async () => {
+  it('validates the page pointer for a listed Session', async () => {
     const { ctx, bridge } = await host()
-    expect(await bridge.registerAppConversation('s-app')).toBe(false)
-    expect(await bridge.setAppConversationContext('s-app', null)).toBe(false)
-
-    const marks: string[] = []
-    ctx.provide('appTools', { mark: (sessionId: string) => { marks.push(sessionId) } } as never)
-    expect(await bridge.registerAppConversation('s-app')).toBe(true)
-    expect(new Set(marks)).toEqual(new Set(['s-app']))
-    const previousProfile = process.env.DSH_PROFILE
-    try {
-      delete process.env.DSH_PROFILE
-      expect(await bridge.suggestedAppConversationPath()).toBe(join(homedir(), 'dsh-workspaces', 'app-conversation', 'application-harness'))
-      process.env.DSH_PROFILE = 'custom'
-      expect(await bridge.suggestedAppConversationPath()).toBe(join(homedir(), 'dsh-workspaces', 'app-conversation', 'custom'))
-    } finally {
-      if (previousProfile === undefined) delete process.env.DSH_PROFILE
-      else process.env.DSH_PROFILE = previousProfile
-    }
-
-    const parent = mkdtempSync(join(tmpdir(), 'dsh-app-conversation-'))
-    try {
-      const existing = join(parent, 'existing', 'workspace')
-      mkdirSync(existing, { recursive: true })
-      await expect(bridge.prepareAppConversationWorkspace(existing)).resolves.toBe(existing)
-      await expect(bridge.prepareAppConversationWorkspace(join(parent, 'missing', 'workspace'))).rejects.toThrow(/already exist/u)
-      const link = join(parent, 'link')
-      symlinkSync(existing, link)
-      await expect(bridge.prepareAppConversationWorkspace(link)).rejects.toThrow(/symlink|real directory/u)
-      await expect(bridge.prepareAppConversationWorkspace('relative/path')).rejects.toThrow(/absolute/u)
-      await expect(bridge.prepareAppConversationWorkspace('   ')).rejects.toThrow(/empty/u)
-    } finally {
-      rmSync(parent, { recursive: true, force: true })
-    }
-
-    const previousHome = process.env.HOME
-    try {
-      process.env.HOME = parent
-      const suggested = await bridge.suggestedAppConversationPath()
-      await expect(bridge.prepareAppConversationWorkspace(suggested)).resolves.toBe(suggested)
-      expect(statSync(suggested).mode & 0o777).toBe(0o700)
-      // A second call sees the existing directory and keeps it private.
-      await expect(bridge.prepareAppConversationWorkspace(suggested)).resolves.toBe(suggested)
-      // A symlink at the suggested path is refused, not followed.
-      rmSync(suggested, { recursive: true, force: true })
-      const real = join(parent, 'real-workspace')
-      mkdirSync(real, { recursive: true })
-      symlinkSync(real, suggested)
-      await expect(bridge.prepareAppConversationWorkspace(suggested)).rejects.toThrow(/real directory/u)
-      rmSync(suggested, { force: true })
-      // A symlinked HOME makes the resolved path differ from the requested one.
-      const traverse = join(parent, 'traverse')
-      mkdirSync(traverse, { recursive: true })
-      const linkHome = join(parent, 'link-home')
-      symlinkSync(traverse, linkHome)
-      process.env.HOME = linkHome
-      await expect(bridge.prepareAppConversationWorkspace(await bridge.suggestedAppConversationPath())).rejects.toThrow(/must not traverse/u)
-    } finally {
-      if (previousHome === undefined) delete process.env.HOME
-      else process.env.HOME = previousHome
-    }
-
-    // The launcher's profile context wins over the process environment.
-    ctx.provide('profileContext', { name: 'from-context' } as never)
-    expect(await bridge.suggestedAppConversationPath()).toBe(join(homedir(), 'dsh-workspaces', 'app-conversation', 'from-context'))
+    // The Session is listed in memory; registration no longer exists.
+    ;(bridge as unknown as { conversationSessionIds: Set<string> }).conversationSessionIds.add('s-app')
+    expect(await bridge.setAppConversationContext('s-ordinary', null)).toBeNull()
+    expect(await bridge.setAppConversationContext('s-app', null)).toBeNull()
 
     const pages: Array<{ sessionId: string; page: unknown }> = []
     ctx.provide('appConversationContext', {
       set: (sessionId: string, page: unknown) => { pages.push({ sessionId, page }) },
       get: (sessionId: string) => pages.filter(entry => entry.sessionId === sessionId).at(-1)?.page as never,
     } as never)
-    expect(await bridge.setAppConversationContext('s-ordinary', null)).toBe(false)
-    expect(await bridge.setAppConversationContext('s-app', null)).toBe(true)
+    expect(await bridge.setAppConversationContext('s-ordinary', null)).toBeNull()
+    expect(await bridge.setAppConversationContext('s-app', null)).toBeNull()
     expect(pages.at(-1)).toEqual({ sessionId: 's-app', page: null })
 
     for (const bad of ['text', [], { appId: '', label: 'x' }, { appId: 'a' }, { appId: 'a', label: 'x', record: [] }, { appId: 'a', label: 'x', record: { kind: '', id: '1' } }, { appId: 'a', label: 'x', view: '' }, { appId: 'a', label: 'x', selection: {} }, { appId: 'a', label: 'x', selection: [null] }, { appId: 'a', label: 'x', selection: [{ kind: '', id: '1' }] }, { appId: 'a', label: 'x', hasUnsavedChanges: 'yes' }]) {
-      expect(await bridge.setAppConversationContext('s-app', bad as never)).toBe(false)
+      expect(await bridge.setAppConversationContext('s-app', bad as never)).toBeNull()
     }
-    expect(await bridge.setAppConversationContext('s-app', { appId: 'disk-analysis', label: '扫描结果' })).toBe(true)
+    expect(await bridge.setAppConversationContext('s-app', { appId: 'disk-analysis', label: '扫描结果' })).toMatch(/^page-/u)
     expect(pages.at(-1)).toMatchObject({
       sessionId: 's-app',
       page: { appId: 'disk-analysis', label: '扫描结果', pageId: expect.stringMatching(/^page-/u), snapshotId: expect.stringMatching(/^snapshot-/u) },
     })
     for (const bad of [{ appId: 'a', label: 'x', draftId: '' }, { appId: 'a', label: 'x', filters: [] }, { appId: 'a', label: 'x', filters: { status: {} } }, { appId: 'a', label: 'x', visibleRange: [] }, { appId: 'a', label: 'x', visibleRange: { from: 1 } }, { appId: 'a', label: 'x', visibleRange: { to: 1 } }]) {
-      expect(await bridge.setAppConversationContext('s-app', bad as never)).toBe(false)
+      expect(await bridge.setAppConversationContext('s-app', bad as never)).toBeNull()
     }
-    expect(await bridge.setAppConversationContext('s-app', { appId: 'a', label: 'x', visibleRange: {} })).toBe(true)
+    expect(await bridge.setAppConversationContext('s-app', { appId: 'a', label: 'x', visibleRange: {} })).toMatch(/^page-/u)
     expect(await bridge.setAppConversationContext('s-app', {
       appId: 'workbook', label: '笔记 n1', record: { appId: 'workbook', kind: 'note', id: 'n1' },
       selection: [{ appId: 'workbook', kind: 'note', id: 'n1' }], view: 'list', draftId: 'd1',
       filters: { status: 'open', pinned: true }, visibleRange: { from: '2026-01-01', to: '2026-01-31' },
       hasUnsavedChanges: true,
-    })).toBe(true)
+    })).toMatch(/^page-/u)
     expect(pages.at(-1)).toMatchObject({
       sessionId: 's-app',
       page: {
@@ -425,102 +366,12 @@ describe('application conversation linkage', () => {
       },
     })
     const pageId = (pages.at(-1)!.page as { pageId: string }).pageId
-    expect(await bridge.setAppConversationContext('s-app', { appId: 'workbook', label: '笔记 n1', view: 'list' })).toBe(true)
+    expect(await bridge.setAppConversationContext('s-app', { appId: 'workbook', label: '笔记 n1', view: 'list' })).toMatch(/^page-/u)
     expect((pages.at(-1)!.page as { pageId: string }).pageId).toBe(pageId)
     await ctx.fiber.dispose()
   })
 })
 
-describe('the durable application conversation identity', () => {
-  it('clears an absent target and reports an unremovable record', async () => {
-    const plain = await host()
-    expect(await plain.bridge.clearAppConversation()).toBe(true)
-    await plain.dispose()
-
-    // An explicit missing path covers the no-file branch without relying on
-    // the default home being empty in this process.
-    const missingDir = mkdtempSync(join(tmpdir(), 'app-conversation-missing-'))
-    try {
-      const missing = await host([], {}, { conversationPath: join(missingDir, 'absent.json') })
-      expect(await missing.bridge.clearAppConversation()).toBe(true)
-      await missing.dispose()
-    } finally {
-      rmSync(missingDir, { recursive: true, force: true })
-    }
-
-    const dir = mkdtempSync(join(tmpdir(), 'app-conversation-dir-'))
-    const path = join(dir, 'record-is-a-directory')
-    mkdirSync(path)
-    try {
-      const stuck = await host([], {}, { conversationPath: path })
-      expect(await stuck.bridge.clearAppConversation()).toBe(false)
-      // A write to a path occupied by a directory fails closed: the in-memory
-      // mark is rolled back and the caller must not report a saved Session.
-      const marks: string[] = []
-      const unmark = vi.fn((sessionId: string) => { const index = marks.indexOf(sessionId); if (index >= 0) marks.splice(index, 1) })
-      stuck.ctx.provide('appTools', { mark: (sessionId: string) => { marks.push(sessionId) }, unmark } as never)
-      await expect(stuck.bridge.registerAppConversation('session-1')).resolves.toBe(false)
-      expect(unmark).toHaveBeenCalledWith('session-1')
-      await stuck.dispose()
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
-  })
-
-  it('treats empty, malformed and invalid records as a missing mapping, not a boot failure', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'app-conversation-bad-'))
-    try {
-      for (const body of ['', '{"schemaVersion":1}', '{"schemaVersion":1,"sessionId":42}', 'not json']) {
-        const path = join(dir, `record-${String(body.length)}.json`)
-        if (body === '') writeFileSync(path, '')
-        else writeFileSync(path, body)
-        const h = await host([], {}, { conversationPath: path })
-        const marks: string[] = []
-        h.ctx.provide('appTools', { mark: (sessionId: string) => { marks.push(sessionId) }, unmark: vi.fn() } as never)
-        await settle()
-        expect(marks).toEqual([])
-        await h.dispose()
-      }
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
-  })
-
-  it('persists the target, auto-marks it on a later host, and clears the mark with the record', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'app-conversation-'))
-    const conversationPath = join(dir, 'app-conversation.json')
-    try {
-      const first = await host([], {}, { conversationPath })
-      const marks: string[] = []
-      const unmarks: string[] = []
-      first.ctx.provide('appTools', {
-        mark: (sessionId: string) => { marks.push(sessionId) },
-        unmark: (sessionId: string) => { unmarks.push(sessionId) },
-      } as never)
-      await expect.poll(() => marks.length).toBe(0)
-      await first.bridge.registerAppConversation('session-1')
-      expect(existsSync(conversationPath)).toBe(true)
-      expect(marks).toEqual(['session-1'])
-      await first.bridge.registerAppConversation('session-2')
-      expect(unmarks).toEqual([])
-      expect(marks).toEqual(['session-1', 'session-2'])
-      expect(await first.bridge.appConversations()).toEqual(['session-1', 'session-2'])
-      await first.dispose()
-
-      const second = await host([], {}, { conversationPath })
-      const restored: string[] = []
-      second.ctx.provide('appTools', { mark: (sessionId: string) => { restored.push(sessionId) }, unmark: vi.fn() } as never)
-      await expect.poll(() => restored).toContain('session-2')
-      expect(restored).toEqual(expect.arrayContaining(['session-1', 'session-2']))
-      expect(await second.bridge.appConversations()).toEqual(['session-1', 'session-2'])
-      expect(await second.bridge.clearAppConversation()).toBe(true)
-      expect(existsSync(conversationPath)).toBe(false)
-      await second.dispose()
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
-  })
-})
 
 describe('needs projection', () => {
   it('keeps peer calls in connections, not in grantable needs', async () => {
@@ -668,91 +519,86 @@ describe('activation', () => {
   })
 })
 
-describe('development sessions', () => {
-  it('binds one session, replaces it, clears it, and persists the binding', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'application-harness-development-'))
-    const developmentPath = join(home, 'development.json')
-    try {
-      const mounted = await host([demoApp('demo')], {}, { developmentPath })
-      const marks: string[] = []
-      const unmarks: string[] = []
-      mounted.ctx.provide('appTools', {
-        mark: (sessionId: string) => { marks.push(sessionId) },
-        unmark: (sessionId: string) => { unmarks.push(sessionId) },
-        markDevelopment: (sessionId: string, appId: string) => { marks.push(`${sessionId}:${appId}`) },
-      } as never)
-      await settle()
-      expect(await mounted.bridge.registerDevelopmentSession('', 'demo')).toBe(false)
-      expect(await mounted.bridge.registerDevelopmentSession('s', 'missing')).toBe(false)
-      expect(await mounted.bridge.registerDevelopmentSession('s-dev', 'demo')).toBe(true)
-      expect(marks).toContain('s-dev:demo')
-      expect(await mounted.bridge.developmentBindings()).toEqual([{ sessionId: 's-dev', appId: 'demo' }])
-      expect(JSON.parse(readFileSync(developmentPath, 'utf8'))).toMatchObject({ sessions: [{ sessionId: 's-dev', appId: 'demo' }] })
-      expect(await mounted.bridge.registerDevelopmentSession('s-dev-2', 'demo')).toBe(true)
-      expect(unmarks).not.toContain('s-dev')
-      expect(await mounted.bridge.developmentBindings()).toEqual([
-        { sessionId: 's-dev', appId: 'demo' },
-        { sessionId: 's-dev-2', appId: 'demo' },
-      ])
-      expect(await mounted.bridge.clearDevelopmentSession()).toBe(true)
-      expect(await mounted.bridge.developmentBindings()).toEqual([])
-      expect(await mounted.bridge.clearDevelopmentSession()).toBe(true)
-      await mounted.dispose()
-
-      const first = await host([demoApp('demo')], {}, { developmentPath })
-      expect(await first.bridge.registerDevelopmentSession('saved', 'demo')).toBe(true)
-      await first.dispose()
-      const second = await host([demoApp('demo')], {}, { developmentPath })
-      const restored: string[] = []
-      second.ctx.provide('appTools', {
-        mark: () => {},
-        markDevelopment: (sessionId: string, appId: string) => { restored.push(`${sessionId}:${appId}`) },
-      } as never)
-      await waitFor(() => restored.includes('saved:demo'))
-      expect(restored).toContain('saved:demo')
-      await second.dispose()
-    } finally { rmSync(home, { recursive: true, force: true }) }
+describe('development bindings follow the application registry', () => {
+  it('drops one application\'s bindings, keeps the others, and keeps the Session', async () => {
+    const { bridge, ctx, runtime } = await host([demoApp('bound'), demoApp('other')])
+    const unmarks: string[] = []
+    // The mark lives in the tool bridge in production; this test owns the seam.
+    ctx.provide('appTools', { unmark: (sessionId: string) => { unmarks.push(sessionId) }, markDevelopment: () => {} } as never)
+    seedDevelopment(bridge, 's-dev', 'bound')
+    seedDevelopment(bridge, 's-other', 'other')
+    expect((await bridge.appAreaSessions()).development).toEqual([
+      { sessionId: 's-dev', appId: 'bound' },
+      { sessionId: 's-other', appId: 'other' },
+    ])
+    await runtime.stop('bound')
+    runtime.unregister('bound')
+    let bindings = (await bridge.appAreaSessions()).development
+    for (let attempt = 0; attempt < 100 && bindings.some(entry => entry.appId === 'bound'); attempt += 1) {
+      await new Promise((resolve) => { setTimeout(resolve, 5) })
+      bindings = (await bridge.appAreaSessions()).development
+    }
+    expect(bindings).toEqual([{ sessionId: 's-other', appId: 'other' }])
+    expect(unmarks).toContain('s-dev')
+    await runtime.stop('other')
+    runtime.unregister('other')
+    for (let attempt = 0; attempt < 100 && (await bridge.appAreaSessions()).development.length > 0; attempt += 1) {
+      await new Promise((resolve) => { setTimeout(resolve, 5) })
+    }
+    expect((await bridge.appAreaSessions()).development).toEqual([])
   })
 })
 
-describe('development session failures', () => {
-  it('reports a corrupt record and a failed write instead of claiming success', async () => {
-    const homeDir = mkdtempSync(join(tmpdir(), 'application-harness-development-failure-'))
-    const path = join(homeDir, 'development.json')
-    try {
-      writeFileSync(path, '{ not json')
-      const corrupt = await host([demoApp('demo')], {}, { developmentPath: path })
-      expect(corrupt.bridge.list()).toHaveLength(1)
-      await corrupt.dispose()
+describe('the development source root', () => {
+  it('answers the application source root inside a checkout and nothing outside one', async () => {
+    const { bridge } = await host([])
+    const root = await bridge.developmentSourceRoot('notes')
+    expect(root).toBeDefined()
+    expect(existsSync(join(root!, 'host/package.json'))).toBe(true)
+    // A tarball install sits at the same lib depth with no deployment marker.
+    expect(sourceCheckoutRoot('file:///tmp/dsh-install/node_modules/@matrix1001/pkg/lib/index.js')).toBeUndefined()
+    expect(developmentSourceRootOf('file:///tmp/dsh-install/node_modules/@matrix1001/pkg/lib/index.js', 'notes')).toBeUndefined()
+    // An unknown or malformed application has no source root to offer.
+    expect(await bridge.developmentSourceRoot('missing-app')).toBeUndefined()
+    expect(await bridge.developmentSourceRoot('../notes')).toBeUndefined()
+  })
+})
 
-      writeFileSync(path, JSON.stringify({ schemaVersion: 1, sessionId: 'only-session' }))
-      const invalid = await host([demoApp('demo')], {}, { developmentPath: path })
-      expect(invalid.bridge.list()).toHaveLength(1)
-      await invalid.dispose()
-
-      chmodSync(homeDir, 0o500)
-      const blocked = await host([demoApp('demo')], {}, { developmentPath: path })
-      chmodSync(homeDir, 0o500)
-      expect(await blocked.bridge.registerDevelopmentSession('s-dev', 'demo')).toBe(false)
-      chmodSync(homeDir, 0o700)
-      // A failed replacement restores the previously saved binding.
-      expect(await blocked.bridge.registerDevelopmentSession('old-dev', 'demo')).toBe(true)
-      chmodSync(homeDir, 0o500)
-      expect(await blocked.bridge.registerDevelopmentSession('new-dev', 'demo')).toBe(false)
-      chmodSync(homeDir, 0o700)
-      expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ sessions: [{ sessionId: 'old-dev', appId: 'demo' }] })
-      await blocked.dispose()
-
-      // A directory at the record path cannot be unlinked as a file.
-      rmSync(path, { force: true })
-      mkdirSync(path)
-      const unusable = await host([demoApp('demo')], {}, { developmentPath: path })
-      expect(await unusable.bridge.clearDevelopmentSession()).toBe(false)
-      await unusable.dispose()
-    } finally {
-      try { chmodSync(homeDir, 0o700) } catch { /* already restored */ }
-      rmSync(homeDir, { recursive: true, force: true })
-    }
+describe('the development-session prompt', () => {
+  it('names the bound application and the boundary, and withdraws for other Sessions', async () => {
+    const sections: { name: string; order: number; text: (context: { readonly session?: { readonly id: string } }) => string }[] = []
+    const { bridge, runtime } = await host([demoApp('bound'), demoApp('notes')], {
+      systemPrompt: { section: (input) => { sections.push(input); return () => {} } },
+    })
+    seedDevelopment(bridge, 's-dev', 'bound')
+    const section = sections.find(entry => entry.name === 'application-harness/development-session')
+    expect(section).toBeDefined()
+    const text = section!.text({ session: { id: 's-dev' } })
+    expect(text).toContain('`bound`')
+    expect(text).toContain('write boundary')
+    expect(text).toContain('`host/`')
+    expect(text).toContain('daily instance')
+    expect(text).toContain('declared peer calls')
+    // An application that does have a source root is named by its absolute
+    // path, which is also the write boundary the Session works in.
+    seedDevelopment(bridge, 's-notes', 'notes')
+    const sourced = section!.text({ session: { id: 's-notes' } })
+    expect(sourced).toContain('`notes`')
+    expect(sourced).toContain(developmentSourceRootOf(import.meta.url, 'notes')!)
+    ;(bridge as unknown as { developmentSessions: Map<string, Set<string>> }).developmentSessions.delete('notes')
+    expect(section!.text({ session: { id: 's-notes' } })).toBe('')
+    // Every other Session — the ordinary conversation, the application-area
+    // conversation, an unknown id — gets no block at all.
+    expect(section!.text({ session: { id: 'plain' } })).toBe('')
+    expect(section!.text({})).toBe('')
+    // The binding outlives an unregistered application until it is cleared;
+    // the block then falls back to the id and an unknown version instead of
+    // dropping the boundary.
+    await runtime.stop('bound')
+    runtime.unregister('bound')
+    // Removing the application also drops its listing mark, so the block is
+    // withdrawn rather than naming an application that no longer exists.
+    expect(section!.text({ session: { id: 's-dev' } })).toBe('')
   })
 })
 
@@ -817,7 +663,7 @@ describe('page commands', () => {
       get: () => ({ appId: 'demo', label: 'Demo', pageId: 'page-1' }),
       set: () => {},
     } as never)
-    await bridge.registerAppConversation('s-app')
+    seedConversation(bridge, 's-app')
     const abort = new AbortController()
     const stream = bridge.watch(abort.signal)[Symbol.asyncIterator]()
     await stream.next() // ready
@@ -856,7 +702,7 @@ describe('page commands', () => {
     let page: { appId: string; label: string } | undefined
     ctx.provide('appTools', { mark: () => {} } as never)
     ctx.provide('appConversationContext', { get: () => page, set: () => {} } as never)
-    await bridge.registerAppConversation('s-app')
+    seedConversation(bridge, 's-app')
     expect(await service.open('s-app', {})).toMatchObject({ status: 'rejected' })
 
     page = { appId: 'demo', label: 'Demo' }
@@ -881,7 +727,7 @@ describe('page command shutdown', () => {
     const { ctx, bridge } = await host([demoApp('demo')])
     ctx.provide('appTools', { mark: () => {} } as never)
     ctx.provide('appConversationContext', { get: () => ({ appId: 'demo', label: 'Demo' }), set: () => {} } as never)
-    await bridge.registerAppConversation('s-app')
+    seedConversation(bridge, 's-app')
     const service = ctx.get('appPages') as { open(id: string, input: Record<string, unknown>): Promise<{ status: string }> }
     const pending = service.open('s-app', {})
     await Promise.resolve()
@@ -896,7 +742,7 @@ describe('page actions', () => {
     let page: { appId: string; label: string; pageId?: string; snapshotId?: string } | undefined = { appId: 'demo', label: 'Demo', pageId: 'page-1', snapshotId: 'snapshot-1' }
     ctx.provide('appTools', { mark: () => {} } as never)
     ctx.provide('appConversationContext', { get: () => page, set: () => {} } as never)
-    await bridge.registerAppConversation('s-app')
+    seedConversation(bridge, 's-app')
     const service = ctx.get('appPages') as { act(id: string, input: { pageId: string; snapshotId: string; action: 'navigate' | 'set-filters' | 'select'; input?: unknown }): Promise<{ status: string; error?: { code: string }; message?: string }> }
     const abort = new AbortController()
     const stream = bridge.watch(abort.signal)[Symbol.asyncIterator]()
@@ -986,7 +832,7 @@ describe('page actions', () => {
     const mounted = await host([demoApp('demo')])
     mounted.ctx.provide('appTools', { mark: () => {} } as never)
     mounted.ctx.provide('appConversationContext', { get: () => ({ appId: 'demo', label: 'Demo', pageId: 'p', snapshotId: 's' }), set: () => {} } as never)
-    await mounted.bridge.registerAppConversation('s-app')
+    seedConversation(mounted.bridge, 's-app')
     const live = mounted.ctx.get('appPages') as { act(id: string, input: { pageId: string; snapshotId: string; action: 'navigate'; input?: unknown }): Promise<{ status: string }> }
     vi.useFakeTimers()
     try {
@@ -1007,7 +853,7 @@ describe('shared drafts', () => {
       get: () => page,
       set: (_id: string, next: unknown) => { page = next },
     } as never)
-    await bridge.registerAppConversation('s-app')
+    seedConversation(bridge, 's-app')
     await bridge.setAppConversationContext('s-app', { appId: 'demo', label: 'Demo' })
     expect(await bridge.shareDraft('s-app', 'd1', ['/title'])).toBe(true)
     expect(await bridge.shareDraft('s-app', 'd1', [])).toBe(false)
@@ -1061,7 +907,7 @@ describe('shared draft validation', () => {
     let page: unknown
     ctx.provide('appTools', { mark: () => {} } as never)
     ctx.provide('appConversationContext', { get: () => page, set: (_id: string, next: unknown) => { page = next } } as never)
-    await bridge.registerAppConversation('s-app')
+    seedConversation(bridge, 's-app')
     expect(await bridge.shareDraft('s-app', 'd1')).toBe(false) // no page
     await bridge.setAppConversationContext('s-app', { appId: 'demo', label: 'Demo' })
     const pageId = (page as { pageId: string }).pageId
@@ -1109,7 +955,7 @@ describe('draft update', () => {
     let page: unknown
     ctx.provide('appTools', { mark: () => {} } as never)
     ctx.provide('appConversationContext', { get: () => page, set: (_id: string, next: unknown) => { page = next } } as never)
-    await bridge.registerAppConversation('s-app')
+    seedConversation(bridge, 's-app')
     await bridge.setAppConversationContext('s-app', { appId: 'demo', label: 'Demo' })
     const pageId = (page as { pageId: string }).pageId
     await bridge.shareDraft('s-app', 'd1', ['/title'])
@@ -1237,7 +1083,7 @@ describe('page command invalidation', () => {
     let page: unknown = { appId: 'demo', label: 'Demo', pageId: 'page-1', snapshotId: 'snap-1' }
     ctx.provide('appTools', { mark: () => {} } as never)
     ctx.provide('appConversationContext', { get: () => page, set: (_id: string, next: unknown) => { page = next } } as never)
-    await bridge.registerAppConversation('s-app')
+    seedConversation(bridge, 's-app')
     await bridge.setAppConversationContext('s-app', { appId: 'demo', label: 'Demo' })
     const service = ctx.get('appPages') as { open(id: string, input: { view?: string }): Promise<{ status: string; message?: string }> }
     const abort = new AbortController()
@@ -1262,8 +1108,8 @@ describe('page command invalidation across owners', () => {
       get: (id: string) => pages[id],
       set: (id: string, next: unknown) => { pages[id] = next },
     } as never)
-    await bridge.registerAppConversation('s-app')
-    await bridge.registerDevelopmentSession('s-dev', 'demo')
+    seedConversation(bridge, 's-app')
+    seedDevelopment(bridge, 's-dev', 'demo')
     await bridge.setAppConversationContext('s-app', { appId: 'demo', label: 'Demo', view: 'one' })
     await bridge.setAppConversationContext('s-dev', { appId: 'demo', label: 'Demo', view: 'two' })
     const service = ctx.get('appPages') as { open(id: string, input: { view?: string }): Promise<{ status: string }> }
@@ -1287,7 +1133,7 @@ describe('page command invalidation across owners', () => {
 describe('the turn application scope', () => {
   it('reads the current scope and revokes it', async () => {
     const { ctx, bridge, runtime } = await host([secretApp()])
-    const pending = runtime.call({ kind: 'ai', sessionId: 's-1' }, 'secret-app', 'secret', {})
+    const pending = runtime.call({ kind: 'ai', sessionId: 's-1' }, 'secret-app', 'secret', {}, undefined, undefined, undefined, { kind: 'page', clientId: 'peer-1', pageId: 'page-1' } as const)
     await waitFor(() => bridge.pendingConfirmations().length === 1)
     const revoked: string[] = []
     ctx.provide('appReadScope', {
@@ -1312,7 +1158,7 @@ describe('the turn application scope', () => {
 describe('the turn scope service edge cases', () => {
   it('keeps a parked confirmation after the scope is revoked and answers empty without a scope service', async () => {
     const { ctx, bridge, runtime } = await host([secretApp()])
-    const pending = runtime.call({ kind: 'ai', sessionId: 's-1' }, 'secret-app', 'secret', {})
+    const pending = runtime.call({ kind: 'ai', sessionId: 's-1' }, 'secret-app', 'secret', {}, undefined, undefined, undefined, { kind: 'page', clientId: 'peer-1', pageId: 'page-1' } as const)
     await waitFor(() => bridge.pendingConfirmations().length === 1)
     ctx.provide('appReadScope', { list: () => ['secret-app'], revoke: () => {} } as never)
     expect(await bridge.cancelAppScope('s-1')).toBe(true)

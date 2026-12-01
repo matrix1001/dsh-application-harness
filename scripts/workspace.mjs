@@ -30,9 +30,9 @@ export const WORKSPACE_ENV = 'DSH_WORKSPACE'
 /**
  * The environment variable that overrides the legacy-world candidates — the
  * directories a previous entry may have written `.dsh-applications/` to
- * (`path.delimiter`-separated). Unset means the two the documented entries
- * used: this repo and the platform checkout. Empty means "no legacy world
- * anywhere": neither adoption nor the two-world refusal is considered. The
+ * (`path.delimiter`-separated). Unset means this repository — the pre-wrapper
+ * launches booted from here. Empty means "no legacy world anywhere": neither
+ * adoption nor the two-world refusal is considered. The
  * isolated instance scripts set it so a verification run can never be the run
  * that adopts (or blocks on) a daily world.
  */

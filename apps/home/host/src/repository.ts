@@ -8,7 +8,7 @@
 
 import { AppError } from '@matrix1001/dsh-application-harness-runtime'
 import type { DocumentWriteOptions, StoredDocument } from '@matrix1001/dsh-application-harness-store/sqlite-store'
-import { emptyDocument, HOME_SCHEMA_VERSION, isHomeDocument } from './model.ts'
+import { emptyDocument, HOME_SCHEMA_VERSION, migrateDocument } from './model.ts'
 import type { HomeDocument } from './model.ts'
 
 /** The document scope this application owns. */
@@ -50,8 +50,9 @@ export class HomeRepository {
       this.loaded = true
       return
     }
-    if (!isHomeDocument(stored.value)) throw new AppError('storage-corrupt', 'home: unsupported or malformed document')
-    this.document = stored.value
+    const migrated = migrateDocument(stored.value)
+    if (migrated === undefined) throw new AppError('storage-corrupt', 'home: unsupported or malformed document')
+    this.document = migrated
     this.revision = stored.revision
     this.loaded = true
   }

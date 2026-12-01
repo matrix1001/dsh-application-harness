@@ -14,6 +14,8 @@ This page is the agent's command/checklist layer.
 
 ## Commands
 
+日常实例以默认 `pnpm start` 启动并监听 `apps/` 时，`pnpm run build:app -- <app>` 只重建该应用并自动重载应用行；它不替代下面的完整验证构建。
+
 ```sh
 pnpm exec vitest run <paths>
 pnpm run typecheck

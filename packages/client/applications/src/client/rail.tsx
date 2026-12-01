@@ -11,13 +11,13 @@
  */
 import type { ReactNode } from 'react'
 import type { SnapshotSelectorHook } from '@matrix1001/dsh-application-harness-client-chrome'
-import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 // Type-only: the sidebar's trailing SlotMap row (the owner share).
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { ApplicationsState } from './shell.ts'
 import css from './ApplicationsArea.module.css'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface GlobalStandardProps {
     /** Live applications state contributed by this plugin; absent when it is not mounted. */
     readonly useApplicationsRail?: SnapshotSelectorHook<ApplicationsState>

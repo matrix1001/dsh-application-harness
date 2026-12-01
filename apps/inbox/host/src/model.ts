@@ -19,9 +19,9 @@ export const INBOX_APP_ID = 'inbox'
 /** The unified-store namespace this application owns. */
 export const INBOX_NAMESPACE = 'inbox'
 /** The durable document version this application reads and writes. */
-export const INBOX_SCHEMA_VERSION = 2
+export const INBOX_SCHEMA_VERSION = 3
 /** The declaration version (kept in step with the package version). */
-export const INBOX_VERSION = '0.1.1-dev.0'
+export const INBOX_VERSION = '0.1.2'
 /** The application's display identity. */
 export const INBOX_NAME = '信息收件箱'
 /** One line about what the application is for. */
@@ -78,6 +78,12 @@ export interface Source {
   name: string
   url: string
   enabled: boolean
+  /**
+   * Whether a new entry from this source is something the user needs to read.
+   * `false` means "browse only": it stays in the inbox but is not part of the
+   * actionable need-read count. An entry can override this value.
+   */
+  needRead: boolean
   intervalMs: number
   config: SourceConfig
   removed: boolean
@@ -106,13 +112,17 @@ export interface Entry {
   contentHash: string
   readAt?: number
   seenAt?: number
+  /** Per-entry override; absent means "follow the source's needRead". */
+  needReadOverride?: boolean
+  /** Effective value computed on read (list summary and getEntry); never stored as a separate field. */
+  needRead?: boolean
   favorite: boolean
   taskId?: string
   noteId?: string
 }
 
-/** An entry without its full body (what a list returns). */
-export type EntrySummary = Omit<Entry, 'content'>
+/** An entry without its full body, with the effective need-read decision. */
+export type EntrySummary = Omit<Entry, 'content'> & { needRead: boolean }
 
 /** The application's durable settings; no credentials: only public sources are read. */
 export interface InboxSettings {
@@ -125,7 +135,7 @@ export interface InboxSettings {
 
 /** The whole durable document. */
 export interface InboxDocument {
-  schemaVersion: 2
+  schemaVersion: 3
   sources: Source[]
   entries: Entry[]
   settings: InboxSettings
@@ -135,6 +145,7 @@ export interface InboxDocument {
 export interface SourceView extends Source {
   entryCount: number
   unreadCount: number
+  needReadCount: number
   latestAt?: number
 }
 
@@ -147,6 +158,7 @@ export interface SourcesResult {
 /** The counts a list read reports for the page's badges. */
 export interface EntryCounts {
   unread: number
+  needRead: number
   unseen: number
   saved: number
   all: number
@@ -158,6 +170,8 @@ export interface ListEntriesResult {
   total: number
   /** How many entries match the filters (the page's summary line). */
   filteredUnread?: number
+  /** How many matching entries are unread and need reading. */
+  filteredNeedRead?: number
   counts: EntryCounts
 }
 
@@ -173,6 +187,8 @@ export interface EntryGroup {
   total: number
   /** Matching unread entries in this group. */
   unread: number
+  /** Matching unread entries that need reading in this group. */
+  needRead: number
   /** The newest matching entry's sort instant. */
   latestAt: number
   /** The newest matching summaries, at most `perGroup`. */
@@ -186,6 +202,7 @@ export interface ListGroupsResult {
   groups: EntryGroup[]
   total: number
   filteredUnread: number
+  filteredNeedRead: number
   totalGroups: number
   counts: EntryCounts
 }
@@ -216,6 +233,59 @@ export const DEFAULT_SETTINGS: InboxSettings = {
 /** A fresh empty document. */
 export function emptyDocument(): InboxDocument {
   return { schemaVersion: INBOX_SCHEMA_VERSION, sources: [], entries: [], settings: { ...DEFAULT_SETTINGS } }
+}
+
+/**
+ * The effective need-read decision: an explicit entry override wins, otherwise
+ * the entry follows its source, and a manual entry (or a missing source) needs
+ * reading by default.
+ * @param entry - the stored entry (or a summary).
+ * @param sources - the source table by id.
+ * @returns whether the entry belongs to the actionable need-read set.
+ */
+export function effectiveNeedRead(entry: Pick<Entry, 'needReadOverride' | 'sourceId'>, sources: ReadonlyMap<string, Source>): boolean {
+  if (entry.needReadOverride !== undefined) return entry.needReadOverride
+  if (entry.sourceId === undefined) return true
+  return sources.get(entry.sourceId)?.needRead ?? true
+}
+
+/** Whether one untrusted value has the current document shape. */
+export function isInboxDocument(value: unknown): value is InboxDocument {
+  if (typeof value !== 'object' || value === null) return false
+  const document = value as Partial<InboxDocument>
+  return document.schemaVersion === INBOX_SCHEMA_VERSION
+    && Array.isArray(document.sources)
+    && Array.isArray(document.entries)
+    && typeof document.settings === 'object'
+    && document.settings !== null
+}
+
+/**
+ * Read an existing document. A v2 document gains the source-level need-read
+ * default (`true` for every existing source); entries keep any explicit
+ * override they already carry and otherwise inherit.
+ * @param value - the stored value.
+ * @returns the migrated document, or `undefined` for an unsupported shape.
+ */
+export function migrateInboxDocument(value: unknown): InboxDocument | undefined {
+  if (isInboxDocument(value)) return value
+  if (typeof value !== 'object' || value === null) return undefined
+  const document = value as { schemaVersion?: unknown; sources?: unknown; entries?: unknown; settings?: unknown }
+  if (document.schemaVersion !== 2
+    || !Array.isArray(document.sources)
+    || !Array.isArray(document.entries)
+    || typeof document.settings !== 'object'
+    || document.settings === null) return undefined
+  const sources = document.sources.map((source) => {
+    if (typeof source !== 'object' || source === null || Array.isArray(source)) return source
+    return { ...source, needRead: (source as Record<string, unknown>)['needRead'] !== false }
+  })
+  return {
+    schemaVersion: INBOX_SCHEMA_VERSION,
+    sources: sources as Source[],
+    entries: document.entries as Entry[],
+    settings: document.settings as InboxSettings,
+  }
 }
 
 /** A new source id. */
@@ -716,30 +786,30 @@ export function applyRetention(entries: readonly Entry[], settings: InboxSetting
   const unreadCandidates = kept
     .filter(entry => entry.readAt === undefined && !entry.favorite)
     .sort((left, right) => entryTime(left) - entryTime(right) || left.id.localeCompare(right.id))
-  let readIndex = 0
-  let unreadIndex = 0
-  while ((settings.maxEntries > 0 && kept.length > settings.maxEntries) || (settings.maxBytes > 0 && totalBytes > settings.maxBytes)) {
-    // Read entries are the normal pruning surface; unread entries are only
-    // touched once that surface is exhausted, so an active inbox cannot grow
-    // past the configured ceiling forever.
-    const candidate = readCandidates[readIndex++] ?? unreadCandidates[unreadIndex++]
-    if (candidate === undefined) break
-    if (removed.has(candidate.id)) continue
+  // Read entries are the normal pruning surface; unread entries are only
+  // touched once that surface is exhausted, so an active inbox cannot grow
+  // past the configured ceiling forever. Select the whole removal set first,
+  // then filter once: deleting inside the loop would be O(n·k).
+  let keptCount = kept.length
+  for (const candidate of [...readCandidates, ...unreadCandidates]) {
+    const overEntries = settings.maxEntries > 0 && keptCount > settings.maxEntries
+    const overBytes = settings.maxBytes > 0 && totalBytes > settings.maxBytes
+    if (!overEntries && !overBytes) break
     removed.add(candidate.id)
+    keptCount -= 1
     totalBytes -= entryBytes(candidate)
-    kept = kept.filter(entry => entry.id !== candidate.id)
   }
-  return { entries: kept, removed: removed.size }
+  return { entries: entries.filter(entry => !removed.has(entry.id)), removed: removed.size }
 }
 
 /** One entry summary (the body is dropped). */
-export function summarizeEntry(entry: Entry): EntrySummary {
+export function summarizeEntry(entry: Entry, needRead: boolean): EntrySummary {
   const { content: _content, ...summary } = entry
-  return summary
+  return { ...summary, needRead }
 }
 
 /** The instant an entry sorts by: when it was published, else when it was fetched. */
-export function entryTime(entry: EntrySummary): number {
+export function entryTime(entry: Pick<Entry, 'publishedAt' | 'fetchedAt'>): number {
   return entry.publishedAt ?? entry.fetchedAt
 }
 
@@ -747,6 +817,7 @@ export function entryTime(entry: EntrySummary): number {
 export interface EntryQuery {
   view: InboxView
   unread?: boolean
+  needRead?: boolean
   newOnly?: boolean
   sourceId?: string
   kind?: EntryKind
@@ -760,12 +831,16 @@ interface EntrySelection {
   filtered: Entry[]
   counts: EntryCounts
   filteredUnread: number
+  filteredNeedRead: number
 }
 
 /** Filter and sort entries; counts are over the whole inbox, not the filtered set. */
 function selectEntries(entries: readonly Entry[], sources: readonly Source[], query: EntryQuery): EntrySelection {
+  const sourceById = new Map(sources.map(source => [source.id, source]))
+  const needRead = (entry: Entry): boolean => effectiveNeedRead(entry, sourceById)
   const counts: EntryCounts = {
     unread: entries.filter(entry => entry.readAt === undefined).length,
+    needRead: entries.filter(entry => entry.readAt === undefined && needRead(entry)).length,
     unseen: entries.filter(entry => entry.seenAt === undefined).length,
     saved: entries.filter(entry => entry.favorite).length,
     all: entries.length,
@@ -775,6 +850,10 @@ function selectEntries(entries: readonly Entry[], sources: readonly Source[], qu
   const filtered = entries.filter((entry) => {
     if (query.view === 'saved' && !entry.favorite) return false
     if (query.unread === true && entry.readAt !== undefined) return false
+    // "Need read" is an actionable state: it always means unread and needing
+    // reading, matching the badge count. Read entries are only visible through
+    // the other filters.
+    if (query.needRead === true && (entry.readAt !== undefined || !needRead(entry))) return false
     if (query.newOnly === true && entry.seenAt !== undefined) return false
     if (query.sourceId !== undefined && entry.sourceId !== query.sourceId) return false
     if (query.kind !== undefined && entry.sourceKind !== query.kind) return false
@@ -782,18 +861,27 @@ function selectEntries(entries: readonly Entry[], sources: readonly Source[], qu
     const sourceName = entry.sourceId === undefined ? '' : (sourceNames.get(entry.sourceId) ?? '')
     return `${entry.title}\n${entry.summary}\n${entry.content}\n${sourceName}`.toLocaleLowerCase().includes(needle)
   }).sort((left, right) => entryTime(right) - entryTime(left) || left.id.localeCompare(right.id))
-  return { filtered, counts, filteredUnread: filtered.filter(entry => entry.readAt === undefined).length }
+  return {
+    filtered,
+    counts,
+    filteredUnread: filtered.filter(entry => entry.readAt === undefined).length,
+    filteredNeedRead: filtered.filter(entry => entry.readAt === undefined && needRead(entry)).length,
+  }
 }
 
 /** Filter, sort and paginate the entries; counts are over the whole inbox, not the filtered page. */
 export function queryEntries(entries: readonly Entry[], sources: readonly Source[], query: EntryQuery): ListEntriesResult {
   const selection = selectEntries(entries, sources, query)
+  const sourceById = new Map(sources.map(source => [source.id, source]))
   const offset = Math.max(query.offset ?? 0, 0)
   const limit = Math.min(Math.max(query.limit ?? DEFAULT_PAGE_LIMIT, 1), MAX_PAGE_LIMIT)
   return {
-    entries: selection.filtered.slice(offset, offset + limit).map(summarizeEntry),
+    entries: selection.filtered
+      .slice(offset, offset + limit)
+      .map(entry => summarizeEntry(entry, effectiveNeedRead(entry, sourceById))),
     total: selection.filtered.length,
     filteredUnread: selection.filteredUnread,
+    filteredNeedRead: selection.filteredNeedRead,
     counts: selection.counts,
   }
 }
@@ -822,6 +910,7 @@ export function groupEntries(entries: readonly Entry[], sources: readonly Source
         enabled: source?.enabled !== false,
         total: 0,
         unread: 0,
+        needRead: 0,
         latestAt: entryTime(entry),
         entries: [],
         hasMore: false,
@@ -829,19 +918,28 @@ export function groupEntries(entries: readonly Entry[], sources: readonly Source
       bySource.set(key, group)
     }
     group.total += 1
-    if (entry.readAt === undefined) group.unread += 1
-    if (group.entries.length < size) group.entries.push(summarizeEntry(entry))
+    if (entry.readAt === undefined) {
+      group.unread += 1
+      if (effectiveNeedRead(entry, sourceById)) group.needRead += 1
+    }
+    if (group.entries.length < size) group.entries.push(summarizeEntry(entry, effectiveNeedRead(entry, sourceById)))
   }
   const groups = [...bySource.values()]
   for (const group of groups) group.hasMore = group.total > group.entries.length
   groups.sort((left, right) => {
     if (left.removed !== right.removed) return left.removed ? 1 : -1
+    // A group with unread "need read" entries is the actionable one; keep it
+    // ahead of a browse-only group even when the latter has newer items.
+    const leftActionable = left.needRead > 0
+    const rightActionable = right.needRead > 0
+    if (leftActionable !== rightActionable) return leftActionable ? -1 : 1
     return right.latestAt - left.latestAt || (left.sourceId ?? '').localeCompare(right.sourceId ?? '')
   })
   return {
     groups,
     total: selection.filtered.length,
     filteredUnread: selection.filteredUnread,
+    filteredNeedRead: selection.filteredNeedRead,
     totalGroups: groups.length,
     counts: selection.counts,
   }

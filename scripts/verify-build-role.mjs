@@ -150,9 +150,62 @@ if (untracked.length > 0) {
 //    range string.
 const harnessPackages = [...names]
   .filter(([name]) => name.startsWith(CHILD_PREFIX) || name === '@matrix1001/dsh-application-harness')
-  .map(([name, pkgPath]) => [name, JSON.parse(fs.readFileSync(pkgPath, 'utf8'))])
+  .map(([name, pkgPath]) => [name, JSON.parse(fs.readFileSync(pkgPath, 'utf8')), pkgPath])
 
-for (const [name, pkg] of harnessPackages) {
+/**
+ * The import forms that name the cordis package itself: static/type/namespace
+ * imports, side-effect imports, re-exports, dynamic imports and require.
+ * Matching the quoted specifier (not the bare word) keeps icon names and
+ * documentation strings from looking like dependencies.
+ */
+const CORDIS_IMPORT = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)['"]@deepseek-ai\/cordis(?:\/[^'"]*)?['"]/u
+
+/** Whether one source text imports the cordis package. */
+function sourceImportsCordis(text) {
+  return CORDIS_IMPORT.test(text)
+}
+
+/** The scanner's own proof: every import shape counts, prose does not. */
+function selfTestCordisScan() {
+  const positives = [
+    "import { Context } from '@deepseek-ai/cordis'",
+    'import type { Context } from "@deepseek-ai/cordis"',
+    "export * from '@deepseek-ai/cordis'",
+    "export { Context } from '@deepseek-ai/cordis'",
+    "import '@deepseek-ai/cordis'",
+    "const mod = await import('@deepseek-ai/cordis')",
+    "const mod = require(\"@deepseek-ai/cordis\")",
+    "import { x } from '@deepseek-ai/cordis/loader'",
+  ]
+  for (const source of positives) {
+    if (!sourceImportsCordis(source)) throw new Error(`cordis scan missed: ${source}`)
+  }
+  for (const source of ["const icon = 'cordis-plugin-outline'", 'cordis:group', '// @deepseek-ai/cordis in prose']) {
+    if (sourceImportsCordis(source)) throw new Error(`cordis scan false positive: ${source}`)
+  }
+}
+
+/** Whether the package's own source imports cordis (a declaration would be a real dependency). */
+function importsCordis(pkgPath) {
+  const root = pkgPath.replace(/package\.json$/u, 'src')
+  const walk = (dir) => {
+    if (!fs.existsSync(dir)) return false
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const path = `${dir}/${entry.name}`
+      if (entry.isDirectory()) {
+        if (walk(path)) return true
+      } else if (/\.(?:[cm]?[jt]sx?)$/u.test(entry.name) && sourceImportsCordis(fs.readFileSync(path, 'utf8'))) {
+        return true
+      }
+    }
+    return false
+  }
+  return walk(root)
+}
+
+selfTestCordisScan()
+
+for (const [name, pkg, pkgPath] of harnessPackages) {
   const peers = pkg.peerDependencies ?? {}
   const devs = pkg.devDependencies ?? {}
   for (const [peer, range] of Object.entries(peers)) {
@@ -164,14 +217,11 @@ for (const [name, pkg] of harnessPackages) {
       errors.push(`"${name}" peer/dev mirror mismatch for "${peer}": peer "${range}" vs dev "${mirror}" (same version string)`)
     }
   }
-  // The cordis declaration is UNCONDITIONAL, not "when present, the ranges must
-  // match": the platform's own utility packages declare it in both sections even
-  // though they never import it (16/16 in the checkout), and a package that
-  // imports nothing from cordis today is one edit away from needing it. Making
-  // the rule total is what lets it be checked mechanically rather than argued
-  // case by case (dsh-conformance 2026-09-23, batch 5: `application-harness-cli` was the
-  // repository's only package with neither section — the previous form of this
-  // check could not see it).
+  // A package that imports cordis must declare it in both sections, with the
+  // same range. A pure view package that never imports it does not carry a
+  // phantom peer dependency; the declaration follows the import, not the
+  // package's area.
+  if (!importsCordis(pkgPath)) continue
   const cordisPeer = peers['@deepseek-ai/cordis']
   const cordisDev = devs['@deepseek-ai/cordis']
   if (cordisPeer === undefined) errors.push(`"${name}" does not declare @deepseek-ai/cordis in peerDependencies`)

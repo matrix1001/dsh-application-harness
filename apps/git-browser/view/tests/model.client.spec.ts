@@ -5,6 +5,7 @@
  * render one already-checked face.
  */
 import { describe, expect, it } from 'vitest'
+import type { CallOutcome } from '@matrix1001/dsh-application-harness-host-bridge/client'
 import {
   commitDateLabel, diffOf, errorKindOf, failureOf, groupFiles, groupOf, logOf,
   messageOfError, parsePatch, patchStats, repoNameOf, shortHash, showOf, statusOf,
@@ -13,6 +14,15 @@ import {
 import type { StatusFile } from '../src/client/model.ts'
 
 const COMMIT = { hash: `${'a'.repeat(40)}`, subject: 'feat: workbench', author: 'Ada', time: '2026-09-14T15:03:00+08:00' }
+
+/**
+ * A failed outcome without its error. Every wire failure carries one, but
+ * `failureOf` is deliberately defensive about a malformed runtime result, so
+ * the test builds the shape the type forbids instead of weakening the type.
+ */
+function failedWithoutError(): CallOutcome {
+  return { callId: 'c', status: 'failed' } as unknown as CallOutcome
+}
 
 const STATUS = {
   root: '/srv/repo',
@@ -104,15 +114,15 @@ describe('diffOf, logOf and showOf', () => {
 describe('outcome helpers', () => {
   it('reads a success value and no value otherwise', () => {
     expect(valueOf({ callId: 'c', status: 'success', result: 7 })).toBe(7)
-    expect(valueOf({ callId: 'c', status: 'cancelled' })).toBeUndefined()
+    expect(valueOf({ callId: 'c', status: 'cancelled', error: { code: 'platform.cancelled', message: 'cancelled' } })).toBeUndefined()
   })
 
   it('reads a failure code/message, falling back for cancellation and success', () => {
     expect(failureOf({ callId: 'c', status: 'failed', error: { code: 'timeout', message: 'slow'  }}, 'fallback')).toEqual({ code: 'timeout', message: 'slow' })
     expect(failureOf({ callId: 'c', status: 'rejected', error: { code: 'denied', message: 'no'  }}, 'fallback')).toEqual({ code: 'denied', message: 'no' })
-    expect(failureOf({ callId: 'c', status: 'cancelled' }, 'fallback')).toEqual({ message: 'fallback' })
+    expect(failureOf({ callId: 'c', status: 'cancelled', error: { code: 'platform.cancelled', message: 'cancelled' } }, 'fallback')).toEqual({ message: 'fallback' })
     expect(failureOf({ callId: 'c', status: 'success', result: null }, 'fallback')).toEqual({ message: 'fallback' })
-    expect(failureOf({ callId: 'c', status: 'failed' }, 'fallback')).toEqual({ message: 'fallback' })
+    expect(failureOf(failedWithoutError(), 'fallback')).toEqual({ message: 'fallback' })
   })
 
   it('reads one thrown value\'s message', () => {

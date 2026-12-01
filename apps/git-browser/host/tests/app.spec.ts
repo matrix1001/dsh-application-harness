@@ -89,7 +89,7 @@ describe('the declaration', () => {
     const declaration = gitBrowserDeclaration({ run: scripted(() => result()).runner })
     expect(declaration.id).toBe('git-browser')
     expect(declaration.name).toBe('git-browser')
-    expect(declaration.version).toBe('0.1.1-dev.0')
+    expect(declaration.version).toBe('0.1.2')
     expect(declaration.generation).toBe(2)
     expect(declaration.data).toEqual({ kind: 'none' })
     expect(declaration.capabilities).toEqual(['process'])

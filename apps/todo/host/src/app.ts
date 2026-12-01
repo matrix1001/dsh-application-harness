@@ -1,6 +1,6 @@
 /**
  * The todo application: tasks with a title, notes, a due date and a priority,
- * all over one gated SQLite document. Note lookup is a peer call to `notes`;
+ * all over gated SQLite record rows. Note lookup is a peer call to `notes`;
  * the page and the agent use the same operations. Projects are deliberately
  * absent from this application (v1).
  * @module
@@ -9,7 +9,8 @@
 import { randomUUID } from 'node:crypto'
 import { AppError } from '@matrix1001/dsh-application-harness-runtime'
 import type { AppContext, AppDeclaration, OperationContext } from '@matrix1001/dsh-application-harness-runtime'
-import { GatedCollection, GatedStore } from '@matrix1001/dsh-application-harness-store'
+import { cappedRecord, diffRecord, diffRecordRows, readRecordRows, GatedCollection, GatedStore } from '@matrix1001/dsh-application-harness-store'
+export { cappedRecord }
 
 /** Where a todo came from, when another application handed it over. */
 export interface TaskSource {
@@ -36,7 +37,7 @@ export interface Task {
   deletedAt?: number
 }
 
-/** The whole durable document. */
+/** The whole loaded snapshot of task rows. */
 export interface TodoDocument {
   schemaVersion: 1
   tasks: Task[]
@@ -60,8 +61,15 @@ export interface TodoDelegationLink {
 }
 
 const SCHEMA_VERSION = 1
+/** The pre-record whole-document scope; read once for migration. */
+const DOCUMENT_SCOPE = 'document'
 /** The collection that holds {@link TodoDelegationLink} rows, keyed by todo id. */
 const DELEGATION_COLLECTION = 'delegations'
+/** The task rows and request receipts of the record layout. */
+const TASK_COLLECTION = 'tasks'
+const RECEIPT_COLLECTION = 'receipts'
+/** How many request receipts one task document keeps for retry replay. */
+const RECEIPT_LIMIT = 1000
 const MAX_TITLE = 200
 const MAX_NOTES = 20_000
 const MAX_NOTE_IDS = 10
@@ -107,12 +115,12 @@ function assertAssignee(value: unknown): 'me' | 'agent' {
   return value
 }
 
-/** The todo repository: one document, one serialized writer, capability-gated. */
+/** The todo repository: one record snapshot, one serialized writer, capability-gated. */
 export class TodoRepository {
   private readonly store: GatedStore
   private document: TodoDocument = empty()
-  private revision: number | undefined
   private loaded = false
+  private loading: Promise<void> | undefined
   private queue: Promise<unknown> = Promise.resolve()
 
   /** The todo → delegation links; the todo document stores no delegation fields. */
@@ -153,16 +161,59 @@ export class TodoRepository {
   }
 
   async load(): Promise<void> {
-    const stored = await this.store.documents.get<TodoDocument>('document')
-    if (stored === undefined) { this.document = empty(); this.revision = undefined; this.loaded = true; return }
-    /* v8 ignore next -- corrupt store is a defensive branch with no normal producer */
-    if (stored.value.schemaVersion !== SCHEMA_VERSION || !Array.isArray(stored.value.tasks)) {
-      /* v8 ignore next -- a corrupt store is refused before any schema-dependent path */
-      throw new AppError('storage-corrupt', 'todo: unsupported or malformed document')
+    if (this.loading !== undefined) return await this.loading
+    const run = this.loadOnce()
+    this.loading = run
+    try {
+      await run
+    } finally {
+      this.loading = undefined
     }
-    this.document = stored.value
-    this.revision = stored.revision
+  }
+
+  /** The one-pass load; concurrent callers share the public entry's promise. */
+  private async loadOnce(): Promise<void> {
+    const legacy = await this.store.documents.get<TodoDocument>(DOCUMENT_SCOPE)
+    if (legacy !== undefined) await this.migrateLegacy(legacy.value)
+    const [tasks, receipts] = await Promise.all([
+      readRecordRows<Task>(this.store.collections.open(TASK_COLLECTION)),
+      readRecordRows<string>(this.store.collections.open(RECEIPT_COLLECTION)),
+    ])
+    this.document = {
+      schemaVersion: SCHEMA_VERSION,
+      tasks: tasks.sort((left, right) => left.seq - right.seq || left.key.localeCompare(right.key)).map(row => row.value),
+      ...(receipts.length === 0 ? {} : { receipts: Object.fromEntries(receipts.map(row => [row.key, row.value])) }),
+    }
     this.loaded = true
+  }
+
+  /**
+   * Move the pre-record whole document into rows and remove it in one
+   * transaction. The task/receipt collections must be empty: a half-written
+   * layout fails closed and leaves both sides in place for inspection.
+   */
+  private async migrateLegacy(document: TodoDocument): Promise<void> {
+    if (document.schemaVersion !== SCHEMA_VERSION || !Array.isArray(document.tasks)
+      || document.tasks.some(task => typeof task !== 'object' || task === null || typeof task.id !== 'string')) {
+      throw new AppError('storage-corrupt', 'todo: unsupported pre-record document')
+    }
+    const counts = await Promise.all([
+      this.store.collections.open(TASK_COLLECTION).count(),
+      this.store.collections.open(RECEIPT_COLLECTION).count(),
+    ])
+    if (counts.some(count => count > 0)) {
+      throw new AppError('storage-corrupt', 'todo: pre-record document and record rows both exist')
+    }
+    await this.store.transaction((tx) => {
+      const rows = tx.collections.open(TASK_COLLECTION)
+      for (const task of document.tasks) rows.put(task.id, task)
+      const receiptRows = tx.collections.open(RECEIPT_COLLECTION)
+      for (const [key, value] of Object.entries(cappedRecord(document.receipts, RECEIPT_LIMIT))) {
+        receiptRows.put(key, value)
+      }
+      /* v8 ignore next -- the document was read immediately before this transaction */
+      if (!tx.documents.delete(DOCUMENT_SCOPE)) throw new AppError('storage-corrupt', 'todo: pre-record document vanished during migration')
+    })
   }
 
   listTasks(input: { includeCompleted?: boolean; dueDate?: string; dueFrom?: string; dueTo?: string; assignee?: 'me' | 'agent' }): Task[] {
@@ -218,7 +269,7 @@ export class TodoRepository {
       return {
         ...document,
         tasks: [...document.tasks, created],
-        ...(input.requestId === undefined ? {} : { receipts: { ...(document.receipts ?? {}), [input.requestId]: created.id } }),
+        ...(input.requestId === undefined ? {} : { receipts: cappedRecord({ ...(document.receipts ?? {}), [input.requestId]: created.id }, RECEIPT_LIMIT) }),
       }
     })
     ctx.notifyChanged()
@@ -295,13 +346,35 @@ export class TodoRepository {
 
   private async write(change: (document: TodoDocument) => TodoDocument): Promise<void> {
     const run = async (): Promise<void> => {
-      const next = change(this.document)
-      const stored = await this.store.documents.put('document', next, {
-        schemaVersion: SCHEMA_VERSION,
-        ...(this.revision === undefined ? {} : { expectedRevision: this.revision }),
-      })
-      this.document = stored.value
-      this.revision = stored.revision
+      const before = this.document
+      const next = change(before)
+      const tasks = diffRecordRows(before.tasks, next.tasks)
+      const receipts = diffRecord(before.receipts, next.receipts)
+      const previous = new Map(before.tasks.map(task => [task.id, task]))
+      if (tasks.changed.length > 0 || tasks.removed.length > 0 || receipts.put.length > 0 || receipts.remove.length > 0) {
+        await this.store.transaction((tx) => {
+          const rows = tx.collections.open(TASK_COLLECTION)
+          for (const id of tasks.removed) {
+            const stored = rows.get<Task>(id)
+            if (stored !== undefined && stored.value.version !== previous.get(id)?.version) {
+              throw new AppError('stale-version', 'todo: storage conflict; the task changed, reload and retry')
+            }
+            rows.delete(id)
+          }
+          for (const task of tasks.changed) {
+            const stored = rows.get<Task>(task.id)
+            const expected = previous.get(task.id)?.version ?? 0
+            if (stored !== undefined && stored.value.version !== expected) {
+              throw new AppError('stale-version', 'todo: storage conflict; the task changed, reload and retry')
+            }
+            rows.put(task.id, task)
+          }
+          const receiptRows = tx.collections.open(RECEIPT_COLLECTION)
+          for (const [key, value] of receipts.put) receiptRows.put(key, value)
+          for (const key of receipts.remove) receiptRows.delete(key)
+        })
+      }
+      this.document = next
     }
     const pending = this.queue.then(run, run)
     this.queue = pending.then(() => undefined, () => undefined)
@@ -372,7 +445,7 @@ export function TodoDeclaration(repository: TodoRepository): AppDeclaration {
     id: 'todo',
     name: '待办',
     description: '待办、截止日与优先级。',
-    version: '0.1.1-dev.0',
+    version: '0.1.2',
     generation: 2,
     data: { kind: 'unified', namespace: 'todo', schemaVersion: SCHEMA_VERSION },
     capabilities: ['storage', 'delegate'],

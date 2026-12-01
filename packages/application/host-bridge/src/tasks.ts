@@ -100,7 +100,7 @@ export class FileTasks {
   private appendState(task: TaskSnapshot): void {
     const text = `${JSON.stringify(task)}\n`
     const run = async (): Promise<void> => {
-      await appendRotated(this.path, text, TASK_FILE_LIMIT)
+      await appendRotated(this.path, text, TASK_FILE_LIMIT, { report: this.report, label: 'tasks' })
     }
     const attempt = this.chain.then(run, run)
     this.chain = attempt.catch((error: unknown) => {
@@ -122,7 +122,7 @@ export class FileTasks {
   private async read(): Promise<readonly TaskSnapshot[]> {
     const records = new Map<string, TaskSnapshot>()
     for (const path of [`${this.path}.1`, this.path]) {
-      const { records: tasks, bad } = await readJsonl(path, taskOf, this.report, 'tasks')
+      const { records: tasks, bad } = await readJsonl(path, taskOf, this.report, 'tasks', TASK_WINDOW)
       for (const task of tasks) records.set(task.taskId, task)
       if (bad > 0) this.report(`tasks: skipped ${String(bad)} malformed line(s) in ${path}`)
     }

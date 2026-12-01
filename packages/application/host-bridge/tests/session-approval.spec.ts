@@ -1,19 +1,20 @@
 /**
  * The in-session confirmation route: a call the AI makes inside a running
  * session turn asks through the platform's User Approval service, so the
- * question lands in the session dialog the user is already in. Every other
- * call — a host-side caller, an idle session, a deployment with no approval
- * service — parks in the browser table exactly as before. Neither route may
- * turn "nobody could answer" into an allow.
+ * question lands in the session dialog the user is already in. A session
+ * context without a live open turn has no channel and fails closed; a call with
+ * no interaction context (host-side, anonymous, background) never parks. No
+ * route may turn "nobody could answer" into an allow.
  */
 
 import { describe, expect, it } from 'vitest'
 import type { Session } from '@deepseek-ai/dsh-session'
-import { demoApp, host, secretApp, waitFor } from './harness.ts'
+import { demoApp, host, secretApp } from './harness.ts'
 import type { ApprovalAsk } from './harness.ts'
 
 /** The caller's session id; the fake registry resolves exactly this one. */
 const SESSION_ID = 'session-1'
+const SESSION_CONTEXT = { kind: 'session', sessionId: SESSION_ID } as const
 
 /** A session whose platform turn projection reads as the given event types, oldest first. */
 function sessionOf(...events: string[]): Session {
@@ -58,7 +59,7 @@ describe('the session approval route', () => {
     const session = sessionOf('turn/start', 'step/start', 'tool/call')
     const { runtime, bridge } = await host([secretApp()], { approval: service, agents: agentsWith(session) })
 
-    await expect(runtime.call({ kind: 'ai', sessionId: SESSION_ID }, 'secret-app', 'secret', {})).resolves.toMatchObject({
+    await expect(runtime.call({ kind: 'ai', sessionId: SESSION_ID }, 'secret-app', 'secret', {}, undefined, undefined, undefined, SESSION_CONTEXT)).resolves.toMatchObject({
       status: 'success',
       result: { secret: 42 },
     })
@@ -71,11 +72,31 @@ describe('the session approval route', () => {
     expect(bridge.pendingConfirmations()).toEqual([])
   })
 
+  it('names the development binding and the daily data target in the question', async () => {
+    const { asks, service } = approvalAnswering('allowed-once')
+    const { runtime } = await host([secretApp()], { approval: service, agents: agentsWith(sessionOf('turn/start')) })
+    await expect(runtime.call(
+      { kind: 'ai', sessionId: SESSION_ID, developmentApp: 'secret-app' },
+      'secret-app', 'secret', {}, undefined, undefined, undefined, SESSION_CONTEXT,
+    )).resolves.toMatchObject({ status: 'success' })
+    expect(asks).toHaveLength(1)
+    const ask = asks[0]!
+    // The same operation from an ordinary conversation must not look like a
+    // write to the developer's daily data, so the question itself carries both
+    // facts when the caller is a development Session.
+    expect(ask.reason).toContain('development session asks to write secret-app#secret')
+    expect(ask.displayReason?.zh).toContain('开发会话')
+    expect(ask.displayReason?.zh).toContain('日常实例')
+    expect(ask.displayReason?.zh).toContain('数据目标')
+    expect(ask.displayReason?.en).toContain('Development session on the daily instance')
+    expect(ask.displayReason?.en).toContain('Data target')
+  })
+
   it('maps a rejection to denied', async () => {
     const { service } = approvalAnswering('rejected')
     const { runtime, bridge } = await host([secretApp()], { approval: service, agents: agentsWith(sessionOf('turn/start')) })
 
-    await expect(runtime.call({ kind: 'ai', sessionId: SESSION_ID }, 'secret-app', 'secret', {})).resolves.toMatchObject({
+    await expect(runtime.call({ kind: 'ai', sessionId: SESSION_ID }, 'secret-app', 'secret', {}, undefined, undefined, undefined, SESSION_CONTEXT)).resolves.toMatchObject({
       status: 'rejected', error: { code: 'platform.denied' },
     })
     expect(bridge.pendingConfirmations()).toEqual([])
@@ -85,7 +106,7 @@ describe('the session approval route', () => {
     const { service } = approvalAnswering('cancelled')
     const { runtime, bridge } = await host([secretApp()], { approval: service, agents: agentsWith(sessionOf('turn/start')) })
 
-    await expect(runtime.call({ kind: 'ai', sessionId: SESSION_ID }, 'secret-app', 'secret', {})).resolves.toMatchObject({
+    await expect(runtime.call({ kind: 'ai', sessionId: SESSION_ID }, 'secret-app', 'secret', {}, undefined, undefined, undefined, SESSION_CONTEXT)).resolves.toMatchObject({
       status: 'rejected', error: { code: 'platform.confirmation-unavailable' },
     })
     expect(bridge.pendingConfirmations()).toEqual([])
@@ -95,7 +116,7 @@ describe('the session approval route', () => {
     const { service } = approvalAnswering('unavailable')
     const { runtime, bridge } = await host([secretApp()], { approval: service, agents: agentsWith(sessionOf('turn/start')) })
 
-    await expect(runtime.call({ kind: 'ai', sessionId: SESSION_ID }, 'secret-app', 'secret', {})).resolves.toMatchObject({
+    await expect(runtime.call({ kind: 'ai', sessionId: SESSION_ID }, 'secret-app', 'secret', {}, undefined, undefined, undefined, SESSION_CONTEXT)).resolves.toMatchObject({
       status: 'rejected', error: { code: 'platform.confirmation-unavailable' },
     })
     // A route that could not deliver the question does not hand it to a second
@@ -111,71 +132,59 @@ describe('the session approval route', () => {
     const warned: string[] = []
     ctx.logger.warn = ((...args: unknown[]) => { warned.push(args.map(String).join(' ')) }) as typeof ctx.logger.warn
 
-    await expect(runtime.call({ kind: 'ai', sessionId: SESSION_ID }, 'secret-app', 'secret', {})).resolves.toMatchObject({
+    await expect(runtime.call({ kind: 'ai', sessionId: SESSION_ID }, 'secret-app', 'secret', {}, undefined, undefined, undefined, SESSION_CONTEXT)).resolves.toMatchObject({
       status: 'rejected', error: { code: 'platform.confirmation-unavailable' },
     })
     expect(bridge.pendingConfirmations()).toEqual([])
     expect(warned.join(' ')).toContain('could not be asked: Error: no audit sink')
   })
 
-  it('falls back to the browser table when the session has no open turn', async () => {
+  it('fails closed when the session has no open turn', async () => {
     const { asks, service } = approvalAnswering('allowed-once')
     const { runtime, bridge } = await host([secretApp()], {
       approval: service,
       agents: agentsWith(sessionOf('turn/start', 'turn/end')),
     })
 
-    const pending = runtime.call({ kind: 'ai', sessionId: SESSION_ID }, 'secret-app', 'secret', {})
-    // Parked in the browser table: a grant-table read away, so wait for the
-    // question to be there rather than guessing how many turns that takes.
-    await waitFor(() => bridge.pendingConfirmations().length === 1)
+    await expect(runtime.call({ kind: 'ai', sessionId: SESSION_ID }, 'secret-app', 'secret', {}, undefined, undefined, undefined, SESSION_CONTEXT))
+      .resolves.toMatchObject({ status: 'rejected', error: { code: 'platform.confirmation-unavailable' } })
     expect(asks).toEqual([])
-    const [question] = bridge.pendingConfirmations()
-    expect(question).toBeDefined()
-    bridge.answerConfirmation(question!.id, 'allowed-once')
-    await expect(pending).resolves.toMatchObject({ status: 'success' })
+    expect(bridge.pendingConfirmations()).toEqual([])
   })
 
-  it('falls back to the browser table for an agent whose session has no events yet', async () => {
+  it('fails closed for an agent whose session has no events yet', async () => {
     const { asks, service } = approvalAnswering('allowed-once')
     const { runtime, bridge } = await host([secretApp()], { approval: service, agents: agentsWith(sessionOf()) })
 
-    const pending = runtime.call({ kind: 'ai', sessionId: SESSION_ID }, 'secret-app', 'secret', {})
-    await waitFor(() => bridge.pendingConfirmations().length === 1)
+    await expect(runtime.call({ kind: 'ai', sessionId: SESSION_ID }, 'secret-app', 'secret', {}, undefined, undefined, undefined, SESSION_CONTEXT))
+      .resolves.toMatchObject({ status: 'rejected', error: { code: 'platform.confirmation-unavailable' } })
     expect(asks).toEqual([])
-    expect(bridge.pendingConfirmations()).toHaveLength(1)
-    bridge.answerConfirmation(bridge.pendingConfirmations()[0]!.id, 'denied')
-    await expect(pending).resolves.toMatchObject({ status: 'rejected', error: { code: 'platform.denied' } })
+    expect(bridge.pendingConfirmations()).toEqual([])
   })
 
-  it('does not route an anonymous AI call through an ambient initiator', async () => {
+  it('does not borrow an ambient initiator for an anonymous AI call', async () => {
     const { asks, service } = approvalAnswering('allowed-once')
-    // The ambient chain has an agent with an open turn, but the call itself
-    // names no session: it must park in the browser table, not borrow that
-    // agent's dialog.
+    // The ambient chain has an agent with an open turn, but the call carries no
+    // interaction: it has no channel and must not borrow that agent's dialog.
     const { runtime, bridge } = await host([secretApp()], { approval: service, agents: agentsWith(sessionOf('turn/start')) })
 
-    const pending = runtime.call({ kind: 'ai' }, 'secret-app', 'secret', {})
-    await waitFor(() => bridge.pendingConfirmations().length === 1)
+    await expect(runtime.call({ kind: 'ai' }, 'secret-app', 'secret', {}))
+      .resolves.toMatchObject({ status: 'rejected', error: { code: 'platform.confirmation-unavailable' } })
     expect(asks).toEqual([])
-    expect(bridge.pendingConfirmations()).toHaveLength(1)
-    bridge.answerConfirmation(bridge.pendingConfirmations()[0]!.id, 'denied')
-    await expect(pending).resolves.toMatchObject({ status: 'rejected', error: { code: 'platform.denied' } })
+    expect(bridge.pendingConfirmations()).toEqual([])
   })
 
-  it('falls back to the browser table when no live agent has the caller\'s session', async () => {
+  it('fails closed when no live agent has the caller\'s session', async () => {
     const { asks, service } = approvalAnswering('allowed-once')
     const { runtime, bridge } = await host([secretApp()], { approval: service, agents: agentsWith(undefined) })
 
-    const pending = runtime.call({ kind: 'ai', sessionId: SESSION_ID }, 'secret-app', 'secret', {})
-    await waitFor(() => bridge.pendingConfirmations().length === 1)
+    await expect(runtime.call({ kind: 'ai', sessionId: SESSION_ID }, 'secret-app', 'secret', {}, undefined, undefined, undefined, SESSION_CONTEXT))
+      .resolves.toMatchObject({ status: 'rejected', error: { code: 'platform.confirmation-unavailable' } })
     expect(asks).toEqual([])
-    expect(bridge.pendingConfirmations()).toHaveLength(1)
-    bridge.answerConfirmation(bridge.pendingConfirmations()[0]!.id, 'denied')
-    await expect(pending).resolves.toMatchObject({ status: 'rejected', error: { code: 'platform.denied' } })
+    expect(bridge.pendingConfirmations()).toEqual([])
   })
 
-  it('parks a host-initiated application call, but fails background work closed', async () => {
+  it('fails closed for host-initiated and background peer calls', async () => {
     const { asks, service } = approvalAnswering('allowed-once')
     const target = {
       ...demoApp('target'),
@@ -190,40 +199,31 @@ describe('the session approval route', () => {
       },
     }
     const caller = demoApp('caller', { calls: ['target'] })
-    // The ambient chain is an AI turn; a host-initiated app call has no source
-    // Session, so the open dialog is not theirs to use.
     const { runtime, bridge } = await host([caller, target], { approval: service, agents: agentsWith(sessionOf('turn/start')) })
 
-    const pending = runtime.call({ kind: 'app', appId: 'caller' }, 'target', 'secret', {})
-    await waitFor(() => bridge.pendingConfirmations().length === 1)
-    expect(asks).toEqual([])
-    bridge.answerConfirmation(bridge.pendingConfirmations()[0]!.id, 'denied')
-    await expect(pending).resolves.toMatchObject({ status: 'rejected', error: { code: 'platform.denied' } })
-
-    // Background work has no interactive channel at all.
+    // No interaction context: neither the ambient turn nor a browser table can answer it.
+    await expect(runtime.call({ kind: 'app', appId: 'caller' }, 'target', 'secret', {}))
+      .resolves.toMatchObject({ status: 'rejected', error: { code: 'platform.confirmation-unavailable' } })
     await expect(runtime.call({ kind: 'background', appId: 'caller' }, 'target', 'secret', {}))
       .resolves.toMatchObject({ status: 'rejected', error: { code: 'platform.confirmation-unavailable' } })
+    expect(asks).toEqual([])
     expect(bridge.pendingConfirmations()).toEqual([])
   })
 
-  it('falls back to the browser table when no approval service is mounted', async () => {
+  it('fails closed when no approval service is mounted', async () => {
     const { runtime, bridge } = await host([secretApp()], { agents: agentsWith(sessionOf('turn/start')) })
 
-    const pending = runtime.call({ kind: 'ai', sessionId: SESSION_ID }, 'secret-app', 'secret', {})
-    await waitFor(() => bridge.pendingConfirmations().length === 1)
-    expect(bridge.pendingConfirmations()).toHaveLength(1)
-    bridge.answerConfirmation(bridge.pendingConfirmations()[0]!.id, 'allowed-once')
-    await expect(pending).resolves.toMatchObject({ status: 'success' })
+    await expect(runtime.call({ kind: 'ai', sessionId: SESSION_ID }, 'secret-app', 'secret', {}, undefined, undefined, undefined, SESSION_CONTEXT))
+      .resolves.toMatchObject({ status: 'rejected', error: { code: 'platform.confirmation-unavailable' } })
+    expect(bridge.pendingConfirmations()).toEqual([])
   })
 
   it('falls back to the browser table when neither platform service is mounted', async () => {
     const { runtime, bridge } = await host([secretApp()])
 
-    const pending = runtime.call({ kind: 'ai', sessionId: SESSION_ID }, 'secret-app', 'secret', {})
-    await waitFor(() => bridge.pendingConfirmations().length === 1)
-    expect(bridge.pendingConfirmations()).toHaveLength(1)
-    bridge.answerConfirmation(bridge.pendingConfirmations()[0]!.id, 'denied')
-    await expect(pending).resolves.toMatchObject({ status: 'rejected', error: { code: 'platform.denied' } })
+    await expect(runtime.call({ kind: 'ai', sessionId: SESSION_ID }, 'secret-app', 'secret', {}, undefined, undefined, undefined, SESSION_CONTEXT))
+      .resolves.toMatchObject({ status: 'rejected', error: { code: 'platform.confirmation-unavailable' } })
+    expect(bridge.pendingConfirmations()).toEqual([])
   })
 })
 
@@ -253,7 +253,7 @@ describe('peer calls inherit the source interaction context', () => {
       },
     ], { approval: service, agents: agentsWith(session) })
 
-    await expect(runtime.call({ kind: 'ai', sessionId: SESSION_ID }, 'source', 'relay', {})).resolves.toMatchObject({
+    await expect(runtime.call({ kind: 'ai', sessionId: SESSION_ID }, 'source', 'relay', {}, undefined, undefined, undefined, SESSION_CONTEXT)).resolves.toMatchObject({
       status: 'success',
       result: { status: 'success' },
     })

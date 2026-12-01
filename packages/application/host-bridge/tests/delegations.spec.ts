@@ -17,7 +17,7 @@ import type { AppDeclaration } from '@matrix1001/dsh-application-harness-runtime
 import type { JsonValue } from '@matrix1001/dsh-application-harness-host-bridge/client'
 import type { DelegationInfo } from '../src/types.ts'
 import { delegationContextMessage } from '../src/delegations.ts'
-import { demoApp, host, settle }
+import { demoApp, host, seedConversation, settle, waitFor }
   from './harness.ts'
 import type { Host } from './harness.ts'
 
@@ -127,7 +127,7 @@ async function prepare(host: Host, title = '写总结', instructions = '总结�
 
 /** Register the Session as an application-area conversation and give it a fake agent. */
 async function openArea(host: Host, agents: AgentsDouble, sessionId: string, throwOnFollowup: boolean | string = false): Promise<void> {
-  await host.bridge.registerAppConversation(sessionId)
+  seedConversation(host.bridge, sessionId)
   agents.register(sessionId, throwOnFollowup)
 }
 
@@ -265,7 +265,7 @@ describe('the human send action', () => {
     const created = await prepare(h)
     // A registered application-area conversation whose agent is not mounted: the
     // Session is not running, so nothing can be delivered to it.
-    await h.bridge.registerAppConversation('area-no-agent')
+    seedConversation(h.bridge, 'area-no-agent')
     await expect(h.bridge.sendDelegation(created.id, 'area-no-agent', '')).rejects.toThrow(/is not running/u)
     // Unload the owning application entirely: the pending record can never be
     // sent because there is no registration left to deliver for.
@@ -303,6 +303,78 @@ describe('the human send action', () => {
     await h.bridge.sendDelegation(created.id, 'area-1', '')
     await settle()
     expect((await stream.next()).value).toMatchObject({ kind: 'changed', appId: 'ledger' })
+    await h.dispose()
+  })
+
+  it('waits for the tool visibility refresh before delivering a sent delegation', async () => {
+    const agents = fakeAgents()
+    const h = await host([ledgerApp()], { agents: agents.service })
+    const refreshed: Array<[string, boolean]> = []
+    let release: () => void = () => {}
+    h.ctx.provide('appTools', {
+      mark: () => {},
+      markDevelopment: () => {},
+      refresh: (sessionId: string, live?: boolean) => {
+        refreshed.push([sessionId, live === true])
+        return new Promise<void>((resolve) => { release = resolve })
+      },
+    } as never)
+    await settle()
+    await grantDelegate(h)
+    const created = await prepare(h)
+    await openArea(h, agents, 'area-1')
+    const sending = h.bridge.sendDelegation(created.id, 'area-1', '')
+    await waitFor(() => refreshed.length > 0, 10_000)
+    expect(refreshed).toEqual([['area-1', true]])
+    // The send must not reach the Agent's first step until the report tool is
+    // visible; otherwise that step cannot report and the record stays active.
+    expect(agents.delivered).toHaveLength(0)
+    release()
+    await sending
+    expect(agents.delivered).toHaveLength(1)
+    await h.dispose()
+  })
+
+  it('refreshes the bound Session\'s tool visibility only when its delegation becomes live or ends', async () => {
+    const agents = fakeAgents()
+    const h = await host([ledgerApp()], { agents: agents.service })
+    const refreshed: Array<[string, boolean]> = []
+    h.ctx.provide('appTools', {
+      mark: () => {},
+      markDevelopment: () => {},
+      refresh: (sessionId: string, live?: boolean) => { refreshed.push([sessionId, live === true]) },
+    } as never)
+    await settle()
+    await grantDelegate(h)
+    await openArea(h, agents, 'area-1')
+    const created = await prepare(h)
+    await settle()
+    expect(refreshed).toEqual([])
+    await h.bridge.sendDelegation(created.id, 'area-1', '')
+    expect(refreshed).toEqual([['area-1', true]])
+    refreshed.length = 0
+    // A blocked report keeps the delegation live: the report tool must stay.
+    await reports(h).report('area-1', { outcome: 'blocked', summary: '需要用户选择', question: '选哪个方案？' })
+    expect(refreshed).toEqual([])
+    await reports(h).report('area-1', { outcome: 'completed', summary: '已完成' })
+    expect(refreshed).toEqual([['area-1', false]])
+    await h.dispose()
+  })
+
+  it('delivers a send even when the tool visibility refresh fails', async () => {
+    const agents = fakeAgents()
+    const h = await host([ledgerApp()], { agents: agents.service })
+    h.ctx.provide('appTools', {
+      mark: () => {},
+      markDevelopment: () => {},
+      refresh: async () => { throw new Error('refresh failed') },
+    } as never)
+    await settle()
+    await grantDelegate(h)
+    const created = await prepare(h)
+    await openArea(h, agents, 'area-1')
+    await expect(h.bridge.sendDelegation(created.id, 'area-1', '')).resolves.toMatchObject({ status: 'active' })
+    expect(agents.delivered).toHaveLength(1)
     await h.dispose()
   })
 })
@@ -434,6 +506,51 @@ it('mounts with the row default delegation path when the deployment omits the co
     if (previous === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previous
     rmSync(home, { recursive: true, force: true })
+  }
+})
+
+it('recovers an in-flight delegation with no bound Session without a tool refresh', async () => {
+  const durable = durablePath()
+  // A legacy/corrupt in-flight row without a Session: recovery still ends it,
+  // but there is no Agent whose tool visibility could change.
+  writeFileSync(durable.path, JSON.stringify({
+    schemaVersion: 1,
+    delegations: [{
+      id: 'delegation-orphan', appId: 'ledger', title: '孤儿', instructions: '继续', status: 'active',
+      createdAt: at, updatedAt: at,
+    }],
+  }))
+  try {
+    const h = await host([ledgerApp()], {}, { delegationsPath: durable.path })
+    expect(await h.bridge.delegation('delegation-orphan')).toMatchObject({ status: 'ended', outcome: 'interrupted' })
+    await h.dispose()
+  } finally {
+    durable.cleanup()
+  }
+})
+
+it('keeps only the newest ended records per application', async () => {
+  const durable = durablePath()
+  const rows = Array.from({ length: 205 }, (_, index) => ({
+    id: `delegation-${String(index)}`,
+    appId: 'ledger',
+    title: 'ended',
+    instructions: 'done',
+    status: 'ended',
+    outcome: 'completed',
+    createdAt: at,
+    updatedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+  }))
+  writeFileSync(durable.path, JSON.stringify({ schemaVersion: 1, delegations: rows }))
+  try {
+    const h = await host([ledgerApp()], {}, { delegationsPath: durable.path })
+    const delegations = await h.bridge.delegations()
+    expect(delegations).toHaveLength(200)
+    expect(delegations.some(delegation => delegation.id === 'delegation-0')).toBe(false)
+    expect(delegations.some(delegation => delegation.id === 'delegation-204')).toBe(true)
+    await h.dispose()
+  } finally {
+    durable.cleanup()
   }
 })
 

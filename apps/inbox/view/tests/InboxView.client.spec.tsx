@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ApplicationViewProps } from '@matrix1001/dsh-application-harness-client-applications/client'
 import { InboxPage, InboxView, type InboxTranslate } from '../src/client/InboxView.tsx'
@@ -20,11 +20,11 @@ function ok(value: unknown): Outcome { return { callId: 'c', status: 'success', 
 function failed(message = 'failed'): Outcome { return { callId: 'c', status: 'failed', error: { code: 'failed', message } } }
 
 interface EntryFixture {
-  id: string; sourceId?: string; sourceKind: string; externalId: string; url: string; title: string
-  summary: string; content: string; publishedAt?: number; fetchedAt: number; readAt?: number; seenAt?: number
-  favorite: boolean; taskId?: string; noteId?: string
+  id: string; sourceId?: string | undefined; sourceKind: string; externalId: string; url: string; title: string
+  summary: string; content: string; publishedAt?: number | undefined; fetchedAt: number; readAt?: number; seenAt?: number
+  favorite: boolean; taskId?: string; noteId?: string; needRead?: boolean; needReadOverride?: boolean
 }
-interface SourceFixture { id: string; kind: string; name: string; url: string; enabled: boolean; intervalMs: number; version: number; entryCount: number; unreadCount?: number; latestAt?: number; removed?: boolean; lastSuccessAt?: number; lastError?: string }
+interface SourceFixture { id: string; kind: string; name: string; url: string; enabled: boolean; intervalMs: number; version: number; entryCount: number; unreadCount?: number; latestAt?: number | undefined; removed?: boolean; lastSuccessAt?: number; lastError?: string; needRead?: boolean; needReadCount?: number }
 
 const baseEntry: EntryFixture = {
   id: 'e1', sourceId: 'rss:a', sourceKind: 'rss', externalId: 'x', url: 'https://example.test/a',
@@ -40,7 +40,6 @@ function makeProps(call: Call, overrides: Partial<ApplicationViewProps> = {}): A
   return {
     call,
     cancel: vi.fn(),
-    claimProgress: vi.fn(() => () => undefined),
     onChanged: vi.fn(() => () => undefined),
     running: false,
     pageContext: { report: vi.fn(() => () => undefined) },
@@ -55,6 +54,15 @@ function makeProps(call: Call, overrides: Partial<ApplicationViewProps> = {}): A
 function makeBackend(entriesIn: EntryFixture[] = [baseEntry, second], sourcesIn: SourceFixture[] = sources) {
   const entries = entriesIn.map(entry => ({ ...entry }))
   const knownSources = sourcesIn.map(source => ({ ...source }))
+  const sourceOf = (entry: EntryFixture) => knownSources.find(candidate => candidate.id === entry.sourceId)
+  const needOf = (entry: EntryFixture): boolean => entry.needReadOverride ?? entry.needRead ?? sourceOf(entry)?.needRead ?? false
+  const countsOf = (list: EntryFixture[]) => ({
+    unread: list.filter(entry => entry.readAt === undefined).length,
+    needRead: list.filter(entry => entry.readAt === undefined && needOf(entry)).length,
+    unseen: list.filter(entry => entry.seenAt === undefined).length,
+    saved: list.filter(entry => entry.favorite).length,
+    all: list.length,
+  })
   const calls: Array<{ op: string; args: Record<string, unknown> }> = []
   const call = vi.fn(async (op: string, raw: unknown) => {
     const args = (raw ?? {}) as Record<string, unknown>
@@ -63,24 +71,26 @@ function makeBackend(entriesIn: EntryFixture[] = [baseEntry, second], sourcesIn:
       case 'listEntries': {
         let list = entries.filter(entry => args.view === 'saved' ? entry.favorite : true)
         if (args.unread === true) list = list.filter(entry => entry.readAt === undefined)
+        if (args.needRead === true) list = list.filter(entry => entry.readAt === undefined && needOf(entry))
         if (args.newOnly === true) list = list.filter(entry => entry.seenAt === undefined)
         if (typeof args.sourceId === 'string') list = list.filter(entry => entry.sourceId === args.sourceId)
         if (typeof args.kind === 'string') list = list.filter(entry => entry.sourceKind === args.kind)
         if (typeof args.search === 'string') list = list.filter(entry => entry.title.includes(args.search as string))
         const offset = typeof args.offset === 'number' ? args.offset : 0
         const limit = typeof args.limit === 'number' ? args.limit : 50
-        return ok({ entries: list.slice(offset, offset + limit).map(({ content: _content, ...summary }) => summary), total: list.length, counts: { unread: entries.filter(entry => entry.readAt === undefined).length, unseen: entries.filter(entry => entry.seenAt === undefined).length, saved: entries.filter(entry => entry.favorite).length, all: entries.length } })
+        return ok({ entries: list.slice(offset, offset + limit).map(({ content: _content, ...summary }) => ({ ...summary, needRead: needOf(summary as EntryFixture) })), total: list.length, filteredNeedRead: list.filter(entry => entry.readAt === undefined && needOf(entry)).length, counts: countsOf(entries) })
       }
       case 'listGroups': {
         let list = entries.filter(entry => args.view === 'saved' ? entry.favorite : true)
         if (args.unread === true) list = list.filter(entry => entry.readAt === undefined)
+        if (args.needRead === true) list = list.filter(entry => entry.readAt === undefined && needOf(entry))
         if (args.newOnly === true) list = list.filter(entry => entry.seenAt === undefined)
         if (typeof args.sourceId === 'string') list = list.filter(entry => entry.sourceId === args.sourceId)
         if (typeof args.kind === 'string') list = list.filter(entry => entry.sourceKind === args.kind)
         if (typeof args.search === 'string') list = list.filter(entry => entry.title.includes(args.search as string))
         list = [...list].sort((left, right) => (right.publishedAt ?? right.fetchedAt) - (left.publishedAt ?? left.fetchedAt) || left.id.localeCompare(right.id))
         const perGroup = typeof args.perGroup === 'number' ? args.perGroup : 3
-        const bySource = new Map<string, { sourceId?: string; name: string; kind: string; removed: boolean; enabled: boolean; total: number; unread: number; latestAt: number; entries: EntryFixture[] }>()
+        const bySource = new Map<string, { sourceId?: string; name: string; kind: string; removed: boolean; enabled: boolean; total: number; unread: number; needRead: number; latestAt: number; entries: EntryFixture[] }>()
         for (const entry of list) {
           const key = entry.sourceId ?? 'manual'
           const source = knownSources.find(candidate => candidate.id === entry.sourceId)
@@ -92,21 +102,26 @@ function makeBackend(entriesIn: EntryFixture[] = [baseEntry, second], sourcesIn:
             enabled: source?.enabled !== false,
             total: 0,
             unread: 0,
+            needRead: 0,
             latestAt: entry.publishedAt ?? entry.fetchedAt,
             entries: [],
           }
           group.total += 1
-          if (entry.readAt === undefined) group.unread += 1
+          if (entry.readAt === undefined) {
+            group.unread += 1
+            if (needOf(entry)) group.needRead += 1
+          }
           if (group.entries.length < perGroup) group.entries.push(entry)
           bySource.set(key, group)
         }
         const groups = [...bySource.values()].sort((left, right) => Number(left.removed) - Number(right.removed) || right.latestAt - left.latestAt)
         return ok({
-          groups: groups.map(group => ({ ...group, hasMore: group.total > group.entries.length, entries: group.entries.map(({ content: _content, ...summary }) => summary) })),
+          groups: groups.map(group => ({ ...group, hasMore: group.total > group.entries.length, entries: group.entries.map(({ content: _content, ...summary }) => ({ ...summary, needRead: needOf(summary as EntryFixture) })) })),
           total: list.length,
           filteredUnread: list.filter(entry => entry.readAt === undefined).length,
+          filteredNeedRead: list.filter(entry => entry.readAt === undefined && needOf(entry)).length,
           totalGroups: groups.length,
-          counts: { unread: entries.filter(entry => entry.readAt === undefined).length, unseen: entries.filter(entry => entry.seenAt === undefined).length, saved: entries.filter(entry => entry.favorite).length, all: entries.length },
+          counts: countsOf(entries),
         })
       }
       case 'markSourceRead': {
@@ -128,6 +143,13 @@ function makeBackend(entriesIn: EntryFixture[] = [baseEntry, second], sourcesIn:
         return ok({ changed: 1 })
       }
       case 'getEntry': return ok(entries.find(entry => entry.id === args.id) ?? baseEntry)
+      case 'setNeedRead': {
+        const entry = entries.find(item => item.id === args.id)
+        if (entry === undefined) return failed('missing')
+        if (args.needRead === null) delete entry.needReadOverride
+        else entry.needReadOverride = args.needRead === true
+        return ok({ id: entry.id, needRead: args.needRead })
+      }
       case 'markRead': {
         for (const entry of entries) if ((args.ids as string[]).includes(entry.id)) {
           if (args.read === true) { entry.readAt = 40; entry.seenAt = 40 } else delete entry.readAt
@@ -144,11 +166,21 @@ function makeBackend(entriesIn: EntryFixture[] = [baseEntry, second], sourcesIn:
       case 'reconvertToTask': return ok({ taskId: 't2' })
       case 'reconvertToNote': return ok({ noteId: 'n3' })
       case 'refresh': return ok({ started: true, sources: 1 })
-      case 'listSources': return ok({ sources: knownSources, health: { total: knownSources.filter(source => !source.removed).length, ok: 1, error: 1, paused: 1 } })
+      case 'listSources': return ok({
+        sources: knownSources.map(source => ({
+          ...source,
+          needReadCount: source.needReadCount ?? entries.filter(entry => entry.sourceId === source.id && entry.readAt === undefined && needOf(entry)).length,
+        })),
+        health: { total: knownSources.filter(source => !source.removed).length, ok: 1, error: 1, paused: 1 },
+      })
       case 'settings': return ok({ retentionDays: 90, maxEntries: 2000, maxBytes: 50_000_000, githubRefreshMs: 3_600_000, feedRefreshMs: 900_000 })
       case 'addManualLink': entries.push({ ...baseEntry, id: 'e3', title: 'New link', url: String(args.url), summary: '' }); return ok(entries.at(-1))
-      case 'addSource': return ok({ ...knownSources[0], id: 'rss:new', name: 'New' })
-      case 'updateSource': return ok({ ...knownSources[0]!, enabled: !knownSources[0]!.enabled })
+      case 'addSource': return ok({ ...knownSources[0], id: 'rss:new', name: 'New', needRead: args.needRead !== false })
+      case 'updateSource': {
+        const source = knownSources.find(candidate => candidate.id === args.id) ?? knownSources[0]!
+        if (typeof args.patch === 'object' && args.patch !== null) Object.assign(source, args.patch)
+        return ok(source)
+      }
       case 'removeSource': return ok({ ...knownSources[0], removed: true })
       case 'importOpml': return ok({ added: 1, skipped: 2, invalid: 0 })
       case 'previewSettings': return ok({ settings: { retentionDays: 30, maxEntries: 100, maxBytes: 1000, githubRefreshMs: 60_000, feedRefreshMs: 60_000 }, removedEntries: 0, removedBytes: 0 })
@@ -163,7 +195,15 @@ function confirmSourceRemove(): void {
   fireEvent.click(document.querySelector('[data-inbox-source-remove-confirm]') as HTMLButtonElement)
 }
 
-function node(container: HTMLElement, selector: string): HTMLElement {
+/** Open one source card's overflow menu and choose a visible item by label. */
+function sourceAction(container: HTMLElement, sourceId: string, label: string): void {
+  fireEvent.click(node(container, `[data-inbox-source-menu="${sourceId}"]`))
+  const item = [...document.querySelectorAll('[role="menuitem"]')].find(element => element.textContent === label)
+  if (!(item instanceof HTMLElement)) throw new Error(`missing source action ${label}`)
+  fireEvent.click(item)
+}
+
+function node(container: ParentNode, selector: string): HTMLElement {
   const found = container.querySelector(selector)
   if (!(found instanceof HTMLElement)) throw new Error(`missing ${selector}`)
   return found
@@ -195,6 +235,28 @@ describe('inbox view', () => {
     await waitFor(() => { expect(node(view.container, '[data-inbox-reader]').textContent).toContain('line one') })
     await waitFor(() => { expect(backend.calls.some(call => call.op === 'markRead' && call.args.read === true)).toBe(true) })
     expect(props.pageContext.report).toHaveBeenCalled()
+  })
+
+  it('ignores an earlier getEntry that resolves after a newer entry opened', async () => {
+    const backend = makeBackend()
+    let release: ((value: unknown) => void) | undefined
+    const call = vi.fn(async (op: string, args: unknown): Promise<unknown> => {
+      if (op === 'getEntry' && (args as { id?: string }).id === 'e1') {
+        return await new Promise((resolve) => { release = resolve })
+      }
+      return await backend.call(op, args)
+    }) as unknown as Call
+    const view = render(<InboxView {...makeProps(call)} t={t} language="en" />)
+    await waitFor(() => { expect(node(view.container, '[data-inbox-entry="e1"]')).toBeTruthy() })
+    fireEvent.click(node(view.container, '[data-inbox-entry="e1"]'))
+    await waitFor(() => { expect(call).toHaveBeenCalledWith('getEntry', { id: 'e1' }) })
+    fireEvent.click(node(view.container, '[data-inbox-entry="e2"]'))
+    await waitFor(() => { expect(node(view.container, '[data-inbox-reader]').getAttribute('aria-label')).toBe('Two') })
+    // The first click's read settles after the second one; it must not replace
+    // the reader with the entry the human already left.
+    release?.(await backend.call('getEntry', { id: 'e1' }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(node(view.container, '[data-inbox-reader]').getAttribute('aria-label')).toBe('Two')
   })
 
   it('renders a fenced code block through the platform fence', async () => {
@@ -232,9 +294,9 @@ describe('inbox view', () => {
     await waitFor(() => { expect(backend.calls.some(call => call.op === 'favorite')).toBe(true) })
     const buttons = Array.from(view.container.querySelectorAll('[data-inbox-reader] button'))
     fireEvent.click(buttons.find(button => button.textContent === '转任务')!)
-    await waitFor(() => { expect(node(view.container, '[data-inbox-notice]').textContent).toContain('已转任务') })
+    await waitFor(() => { expect(node(document.body, '[data-inbox-notice]').textContent).toContain('已转任务') })
     fireEvent.click(Array.from(view.container.querySelectorAll('[data-inbox-reader] button')).find(button => button.textContent === '存笔记')!)
-    await waitFor(() => { expect(node(view.container, '[data-inbox-notice]').textContent).toContain('已存笔记') })
+    await waitFor(() => { expect(node(document.body, '[data-inbox-notice]').textContent).toContain('已存笔记') })
   })
 
   it('shows a live reference as a chip that opens the owning application', async () => {
@@ -314,9 +376,9 @@ describe('inbox view', () => {
     await waitFor(() => { expect(node(view.container, '[data-inbox-empty="first"]')).toBeTruthy() })
     expect(node(view.container, '[data-inbox-empty="first"]').textContent).toContain('收件箱还没有内容')
     fireEvent.click(node(view.container, '[data-inbox-empty-add-link]'))
-    await waitFor(() => { expect(node(view.container, '[data-inbox-dialog="link"]')).toBeTruthy() })
-    fireEvent.change(node(view.container, '[data-inbox-dialog="link"] input'), { target: { value: 'https://example.test/new' } })
-    fireEvent.click(Array.from(view.container.querySelectorAll('[data-inbox-dialog="link"] button')).find(button => button.textContent === '添加')!)
+    await waitFor(() => { expect(node(document, '[data-inbox-dialog="link"]')).toBeTruthy() })
+    fireEvent.change(node(document, '[data-inbox-dialog="link"] input'), { target: { value: 'https://example.test/new' } })
+    fireEvent.click(Array.from(document.querySelectorAll('[data-inbox-dialog="link"] button')).find(button => button.textContent === '添加')!)
     await waitFor(() => { expect(backend.calls.some(call => call.op === 'addManualLink')).toBe(true) })
     expect(backend.entries.some(entry => entry.url === 'https://example.test/new')).toBe(true)
   })
@@ -328,16 +390,16 @@ describe('inbox view', () => {
     await waitFor(() => { expect(node(view.container, '[data-inbox-entry="e1"]')).toBeTruthy() })
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent?.startsWith('来源') === true)!)
     await waitFor(() => { expect(node(view.container, '[data-inbox-source="rss:a"]')).toBeTruthy() })
-    fireEvent.click(node(view.container, '[data-inbox-source-toggle="rss:a"]'))
+    sourceAction(view.container, 'rss:a', '暂停')
     await waitFor(() => { expect(backend.calls.some(call => call.op === 'updateSource')).toBe(true) })
     vi.spyOn(window, 'confirm').mockReturnValue(true)
-    fireEvent.click(node(view.container, '[data-inbox-source-remove="rss:a"]'))
+    sourceAction(view.container, 'rss:a', '移除')
     confirmSourceRemove()
     await waitFor(() => { expect(backend.calls.some(call => call.op === 'removeSource')).toBe(true) })
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '导入 OPML')!)
-    await waitFor(() => { expect(node(view.container, '[data-inbox-dialog="opml"]')).toBeTruthy() })
-    fireEvent.change(node(view.container, '[data-inbox-dialog="opml"] textarea'), { target: { value: '<opml/>' } })
-    fireEvent.click(Array.from(view.container.querySelectorAll('[data-inbox-dialog="opml"] button')).find(button => button.textContent === '导入')!)
+    await waitFor(() => { expect(node(document, '[data-inbox-dialog="opml"]')).toBeTruthy() })
+    fireEvent.change(node(document, '[data-inbox-dialog="opml"] textarea'), { target: { value: '<opml/>' } })
+    fireEvent.click(Array.from(document.querySelectorAll('[data-inbox-dialog="opml"] button')).find(button => button.textContent === '导入')!)
     await waitFor(() => { expect(backend.calls.some(call => call.op === 'importOpml')).toBe(true) })
   })
 
@@ -350,7 +412,7 @@ describe('inbox view', () => {
     // No override: the card says the source follows the settings.
     expect(node(view.container, '[data-inbox-source="rss:a"]').textContent).toContain('跟随设置')
     fireEvent.click(node(view.container, '[data-inbox-source-edit="rss:a"]'))
-    const dialog = node(view.container, '[data-inbox-dialog="sourceEdit"]')
+    const dialog = node(document, '[data-inbox-dialog="sourceEdit"]')
     fireEvent.change(dialog.querySelectorAll('input')[1]!, { target: { value: '15' } })
     fireEvent.click(Array.from(dialog.querySelectorAll('button')).find(button => button.textContent === '保存')!)
     await waitFor(() => { expect(backend.calls.some(call => call.op === 'updateSource' && (call.args.patch as { intervalMs?: number }).intervalMs === 900_000)).toBe(true) })
@@ -368,7 +430,7 @@ describe('inbox view', () => {
     await waitFor(() => { expect(node(view.container, '[data-inbox-source="rss:a"]')).toBeTruthy() })
     expect(node(view.container, '[data-inbox-source="rss:a"]').textContent).toContain('每 15 分钟')
     fireEvent.click(node(view.container, '[data-inbox-source-edit="rss:a"]'))
-    const dialog = node(view.container, '[data-inbox-dialog="sourceEdit"]')
+    const dialog = node(document, '[data-inbox-dialog="sourceEdit"]')
     fireEvent.change(dialog.querySelectorAll('input')[1]!, { target: { value: '' } })
     fireEvent.click(Array.from(dialog.querySelectorAll('button')).find(button => button.textContent === '保存')!)
     await waitFor(() => { expect(backend.calls.some(call => call.op === 'updateSource' && (call.args.patch as { intervalMs?: number }).intervalMs === 0)).toBe(true) })
@@ -384,13 +446,13 @@ describe('inbox view', () => {
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '刷新')!)
     await waitFor(() => { expect(node(view.container, '[data-inbox-error]').textContent).toContain('refresh failed') })
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '设置')!)
-    await waitFor(() => { expect(node(view.container, '[data-inbox-dialog="settings"]')).toBeTruthy() })
-    fireEvent.change(node(view.container, '[data-inbox-dialog="settings"] input'), { target: { value: '30' } })
-    fireEvent.click(Array.from(view.container.querySelectorAll('[data-inbox-dialog="settings"] button')).find(button => button.textContent === '保存设置')!)
+    await waitFor(() => { expect(node(document, '[data-inbox-dialog="settings"]')).toBeTruthy() })
+    fireEvent.change(node(document, '[data-inbox-dialog="settings"] input'), { target: { value: '30' } })
+    fireEvent.click(Array.from(document.querySelectorAll('[data-inbox-dialog="settings"] button')).find(button => button.textContent === '保存设置')!)
     await waitFor(() => { expect(backend.calls.some(call => call.op === 'setSettings')).toBe(true) })
     const saved = backend.calls.find(call => call.op === 'setSettings')!
     expect((saved.args as { patch: { githubRefreshMs: number } }).patch.githubRefreshMs).toBe(3_600_000)
-    expect(node(view.container, '[data-inbox-notice]').textContent).toContain('设置已保存')
+    expect(node(document.body, '[data-inbox-notice]').textContent).toContain('设置已保存')
   })
 
   it('confirms before a settings change prunes entries', async () => {
@@ -401,9 +463,9 @@ describe('inbox view', () => {
     const view = render(<InboxView {...makeProps(call)} t={t} />)
     await waitFor(() => { expect(node(view.container, '[data-inbox-entry="e1"]')).toBeTruthy() })
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '设置')!)
-    await waitFor(() => { expect(node(view.container, '[data-inbox-dialog="settings"]')).toBeTruthy() })
+    await waitFor(() => { expect(node(document, '[data-inbox-dialog="settings"]')).toBeTruthy() })
     const save = (): void => {
-      fireEvent.click(Array.from(view.container.querySelectorAll('[data-inbox-dialog="settings"] button')).find(button => button.textContent === '保存设置')!)
+      fireEvent.click(Array.from(document.querySelectorAll('[data-inbox-dialog="settings"] button')).find(button => button.textContent === '保存设置')!)
     }
     save()
     await waitFor(() => { expect(document.querySelector('[data-confirm-dialog]')).not.toBeNull() })
@@ -415,7 +477,7 @@ describe('inbox view', () => {
     await waitFor(() => { expect(document.querySelector('[data-confirm-dialog]')).not.toBeNull() })
     fireEvent.click(document.querySelector('[data-confirm-accept]') as HTMLButtonElement)
     await waitFor(() => { expect(backend.calls.some(entry => entry.op === 'setSettings')).toBe(true) })
-    expect(node(view.container, '[data-inbox-notice]').textContent).toContain('已清理 2 条')
+    expect(node(document.body, '[data-inbox-notice]').textContent).toContain('已清理 2 条')
   })
 
   it('localizes a write permission refusal and offers the permission page', async () => {
@@ -472,29 +534,30 @@ describe('inbox view management and failure paths', () => {
     const view = render(<InboxView {...makeProps(backend.call)} t={t} />)
     await waitFor(() => { expect(node(view.container, '[data-inbox-entry="e1"]')).toBeTruthy() })
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '设置')!)
-    const settingsInputs = Array.from(view.container.querySelectorAll('[data-inbox-dialog="settings"] input'))
+    const settingsInputs = Array.from(document.querySelectorAll('[data-inbox-dialog="settings"] input'))
     for (const [index, value] of ['30', '100', '60000', '60', '60'].entries()) fireEvent.change(settingsInputs[index]!, { target: { value } })
-    fireEvent.click(Array.from(view.container.querySelectorAll('[data-inbox-dialog="settings"] button')).find(button => button.textContent === '保存设置')!)
+    fireEvent.click(Array.from(document.querySelectorAll('[data-inbox-dialog="settings"] button')).find(button => button.textContent === '保存设置')!)
     await waitFor(() => { expect(backend.calls.some(call => call.op === 'setSettings')).toBe(true) })
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '添加链接')!)
-    fireEvent.click(node(view.container, '[data-inbox-dialog="link"] [aria-label="关闭"]'))
+    expect(node(document, '[data-inbox-dialog="link"]').closest('[data-inbox-page]')).toBeNull()
+    fireEvent.click(document.querySelector('[role="dialog"] button[aria-label="关闭"]')!)
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent?.startsWith('来源') === true)!)
     await waitFor(() => { expect(node(view.container, '[data-inbox-source="rss:a"]')).toBeTruthy() })
-    fireEvent.click(node(view.container, '[data-inbox-source-toggle="rss:a"]'))
-    fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '刷新')!)
+    sourceAction(view.container, 'rss:a', '暂停')
+    sourceAction(view.container, 'rss:a', '刷新')
     await waitFor(() => { expect(backend.calls.some(call => call.op === 'refresh')).toBe(true) })
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '添加来源')!)
-    fireEvent.change(node(view.container, '[data-inbox-dialog="source"] input'), { target: { value: 'https://example.test/feed' } })
-    fireEvent.click(Array.from(view.container.querySelectorAll('[data-inbox-dialog="source"] button')).find(button => button.textContent === '添加')!)
+    fireEvent.change(node(document, '[data-inbox-dialog="source"] input'), { target: { value: 'https://example.test/feed' } })
+    fireEvent.click(Array.from(document.querySelectorAll('[data-inbox-dialog="source"] button')).find(button => button.textContent === '添加')!)
     await waitFor(() => { expect(backend.calls.some(call => call.op === 'addSource')).toBe(true) })
     await waitFor(() => { expect(backend.calls.some(call => call.op === 'refresh' && call.args.sourceId === 'rss:new')).toBe(true) })
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '导入 OPML')!)
-    fireEvent.change(node(view.container, '[data-inbox-dialog="opml"] textarea'), { target: { value: '<opml/>' } })
-    fireEvent.click(Array.from(view.container.querySelectorAll('[data-inbox-dialog="opml"] button')).find(button => button.textContent === '导入')!)
+    fireEvent.change(node(document, '[data-inbox-dialog="opml"] textarea'), { target: { value: '<opml/>' } })
+    fireEvent.click(Array.from(document.querySelectorAll('[data-inbox-dialog="opml"] button')).find(button => button.textContent === '导入')!)
     await waitFor(() => { expect(backend.calls.some(call => call.op === 'importOpml')).toBe(true) })
     await waitFor(() => { expect(backend.calls.some(call => call.op === 'refresh' && call.args.scope === 'due')).toBe(true) })
     vi.spyOn(window, 'confirm').mockReturnValue(true)
-    fireEvent.click(node(view.container, '[data-inbox-source-remove="rss:a"]'))
+    sourceAction(view.container, 'rss:a', '移除')
     confirmSourceRemove()
     await waitFor(() => { expect(backend.calls.some(call => call.op === 'removeSource')).toBe(true) })
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent?.startsWith('收件箱') === true)!)
@@ -565,9 +628,9 @@ describe('inbox view management and failure paths', () => {
     }
     if (op === 'addManualLink') {
       fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '添加链接')!)
-      fireEvent.change(node(view.container, '[data-inbox-dialog="link"] input'), { target: { value: 'https://example.test/new' } })
-      fireEvent.click(Array.from(view.container.querySelectorAll('[data-inbox-dialog="link"] button')).find(button => button.textContent === '添加')!)
-      await waitFor(() => { expect(node(view.container, '[data-inbox-dialog-error]').textContent).toContain(message) }); return
+      fireEvent.change(node(document, '[data-inbox-dialog="link"] input'), { target: { value: 'https://example.test/new' } })
+      fireEvent.click(Array.from(document.querySelectorAll('[data-inbox-dialog="link"] button')).find(button => button.textContent === '添加')!)
+      await waitFor(() => { expect(node(document, '[data-inbox-dialog-error]').textContent).toContain(message) }); return
     }
     if (op === 'refresh') {
       fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '刷新')!)
@@ -576,25 +639,25 @@ describe('inbox view management and failure paths', () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent?.startsWith('来源') === true)!)
     await waitFor(() => { expect(node(view.container, '[data-inbox-source="rss:a"]')).toBeTruthy() })
-    if (op === 'updateSource') { fireEvent.click(node(view.container, '[data-inbox-source-toggle="rss:a"]')); await waitFor(() => { expect(node(view.container, '[data-inbox-error]').textContent).toContain(message) }); return }
-    if (op === 'removeSource') { fireEvent.click(node(view.container, '[data-inbox-source-remove="rss:a"]'))
+    if (op === 'updateSource') { sourceAction(view.container, 'rss:a', '暂停'); await waitFor(() => { expect(node(view.container, '[data-inbox-error]').textContent).toContain(message) }); return }
+    if (op === 'removeSource') { sourceAction(view.container, 'rss:a', '移除')
     confirmSourceRemove(); await waitFor(() => { expect(node(view.container, '[data-inbox-error]').textContent).toContain(message) }); return }
     if (op === 'addSource') {
       fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '添加来源')!)
-      fireEvent.change(node(view.container, '[data-inbox-dialog="source"] input'), { target: { value: 'https://example.test/feed' } })
-      fireEvent.click(Array.from(view.container.querySelectorAll('[data-inbox-dialog="source"] button')).find(button => button.textContent === '添加')!)
-      await waitFor(() => { expect(node(view.container, '[data-inbox-dialog-error]').textContent).toContain(message) }); return
+      fireEvent.change(node(document, '[data-inbox-dialog="source"] input'), { target: { value: 'https://example.test/feed' } })
+      fireEvent.click(Array.from(document.querySelectorAll('[data-inbox-dialog="source"] button')).find(button => button.textContent === '添加')!)
+      await waitFor(() => { expect(node(document, '[data-inbox-dialog-error]').textContent).toContain(message) }); return
     }
     if (op === 'importOpml') {
       fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '导入 OPML')!)
-      fireEvent.change(node(view.container, '[data-inbox-dialog="opml"] textarea'), { target: { value: '<opml/>' } })
-      fireEvent.click(Array.from(view.container.querySelectorAll('[data-inbox-dialog="opml"] button')).find(button => button.textContent === '导入')!)
-      await waitFor(() => { expect(node(view.container, '[data-inbox-dialog-error]').textContent).toContain(message) }); return
+      fireEvent.change(node(document, '[data-inbox-dialog="opml"] textarea'), { target: { value: '<opml/>' } })
+      fireEvent.click(Array.from(document.querySelectorAll('[data-inbox-dialog="opml"] button')).find(button => button.textContent === '导入')!)
+      await waitFor(() => { expect(node(document, '[data-inbox-dialog-error]').textContent).toContain(message) }); return
     }
     if (op === 'setSettings') {
       fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '设置')!)
-      fireEvent.click(Array.from(view.container.querySelectorAll('[data-inbox-dialog="settings"] button')).find(button => button.textContent === '保存设置')!)
-      await waitFor(() => { expect(node(view.container, '[data-inbox-dialog-error]').textContent).toContain(message) })
+      fireEvent.click(Array.from(document.querySelectorAll('[data-inbox-dialog="settings"] button')).find(button => button.textContent === '保存设置')!)
+      await waitFor(() => { expect(node(document, '[data-inbox-dialog-error]').textContent).toContain(message) })
     }
   })
 })
@@ -605,35 +668,84 @@ describe('inbox view remaining controls', () => {
     const view = render(<InboxView {...makeProps(backend.call)} t={t} />)
     await waitFor(() => { expect(node(view.container, '[data-inbox-entry="e1"]')).toBeTruthy() })
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '刷新')!)
-    await waitFor(() => { expect(node(view.container, '[data-inbox-notice]').textContent).toContain('正在刷新') })
+    await waitFor(() => { expect(node(document.body, '[data-inbox-notice]').textContent).toContain('正在刷新') })
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '添加链接')!)
-    fireEvent.change(Array.from(view.container.querySelectorAll('[data-inbox-dialog="link"] input'))[1]!, { target: { value: 'Title' } })
-    fireEvent.click(Array.from(view.container.querySelectorAll('[data-inbox-dialog="link"] button')).find(button => button.textContent === '取消')!)
+    fireEvent.change(Array.from(document.querySelectorAll('[data-inbox-dialog="link"] input'))[1]!, { target: { value: 'Title' } })
+    fireEvent.click(Array.from(document.querySelectorAll('[data-inbox-dialog="link"] button')).find(button => button.textContent === '取消')!)
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '添加链接')!)
-    fireEvent.click(node(view.container, '[data-inbox-dialog="link"]')!.parentElement!)
-    expect(view.container.querySelector('[data-inbox-dialog="link"]')).toBeNull()
+    fireEvent.click(document.querySelector('[data-modal-backdrop]')!)
+    expect(document.querySelector('[data-inbox-dialog="link"]')).toBeNull()
 
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent?.startsWith('来源') === true)!)
     await waitFor(() => { expect(node(view.container, '[data-inbox-source="rss:a"]')).toBeTruthy() })
-    fireEvent.click(node(view.container, '[data-inbox-source-remove="rss:a"]'))
+    sourceAction(view.container, 'rss:a', '移除')
     fireEvent.click(document.querySelector('[role="dialog"] button[aria-label="关闭"]')!)
     expect(backend.calls.some(call => call.op === 'removeSource')).toBe(false)
-    fireEvent.click(node(view.container, '[data-inbox-source-remove="rss:a"]'))
+    sourceAction(view.container, 'rss:a', '移除')
     fireEvent.click(Array.from(document.querySelectorAll('[role="dialog"] button')).find(button => button.textContent === '取消')!)
     expect(backend.calls.some(call => call.op === 'removeSource')).toBe(false)
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '添加来源')!)
-    fireEvent.change(node(view.container, '[data-inbox-dialog="source"] select'), { target: { value: 'github' } })
-    const githubInputs = Array.from(view.container.querySelectorAll('[data-inbox-dialog="source"] input'))
+    fireEvent.change(node(document, '[data-inbox-dialog="source"] select'), { target: { value: 'github' } })
+    const githubInputs = Array.from(document.querySelectorAll('[data-inbox-dialog="source"] input'))
     fireEvent.change(githubInputs[1]!, { target: { value: 'Name' } })
     fireEvent.change(githubInputs[2]!, { target: { value: 'o/r' } })
     fireEvent.change(githubInputs[3]!, { target: { value: '15' } })
-    fireEvent.click(Array.from(view.container.querySelectorAll('[data-inbox-dialog="source"] button')).find(button => button.textContent === '取消')!)
+    fireEvent.click(Array.from(document.querySelectorAll('[data-inbox-dialog="source"] button')).find(button => button.textContent === '取消')!)
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '导入 OPML')!)
-    fireEvent.click(Array.from(view.container.querySelectorAll('[data-inbox-dialog="opml"] button')).find(button => button.textContent === '取消')!)
+    fireEvent.click(Array.from(document.querySelectorAll('[data-inbox-dialog="opml"] button')).find(button => button.textContent === '取消')!)
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '设置')!)
-    await waitFor(() => { expect(node(view.container, '[data-inbox-dialog="settings"]')).toBeTruthy() })
-    fireEvent.click(Array.from(view.container.querySelectorAll('[data-inbox-dialog="settings"] button')).find(button => button.textContent === '取消')!)
-    expect(view.container.querySelector('[data-inbox-dialog="settings"]')).toBeNull()
+    await waitFor(() => { expect(node(document, '[data-inbox-dialog="settings"]')).toBeTruthy() })
+    fireEvent.click(Array.from(document.querySelectorAll('[data-inbox-dialog="settings"] button')).find(button => button.textContent === '取消')!)
+    expect(document.querySelector('[data-inbox-dialog="settings"]')).toBeNull()
+  })
+
+  it('discards settings edits on cancel', async () => {
+    const backend = makeBackend()
+    const view = render(<InboxView {...makeProps(backend.call)} t={t} />)
+    await waitFor(() => { expect(node(view.container, '[data-inbox-entry="e1"]')).toBeTruthy() })
+    fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '设置')!)
+    await waitFor(() => { expect(node(document, '[data-inbox-dialog="settings"]')).toBeTruthy() })
+    const first = node(document, '[data-inbox-dialog="settings"] input') as HTMLInputElement
+    expect(first.value).toBe('90')
+    fireEvent.change(first, { target: { value: '30' } })
+    fireEvent.click(Array.from(document.querySelectorAll('[data-inbox-dialog="settings"] button')).find(button => button.textContent === '取消')!)
+    fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '设置')!)
+    await waitFor(() => { expect(node(document, '[data-inbox-dialog="settings"]')).toBeTruthy() })
+    expect((node(document, '[data-inbox-dialog="settings"] input') as HTMLInputElement).value).toBe('90')
+    expect(backend.calls.some(entry => entry.op === 'setSettings')).toBe(false)
+  })
+
+  it('shows the source loading state before the read settles', async () => {
+    const backend = makeBackend()
+    let resolveSources: ((outcome: Outcome) => void) | undefined
+    const call = vi.fn((name: string, args: unknown) => name === 'listSources'
+      ? new Promise<Outcome>((resolve) => { resolveSources = resolve })
+      : backend.call(name, args)) as unknown as Call
+    const view = render(<InboxView {...makeProps(call)} t={t} />)
+    await waitFor(() => { expect(Array.from(view.container.querySelectorAll('button')).some(button => button.textContent?.startsWith('来源') === true)).toBe(true) })
+    fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent?.startsWith('来源') === true)!)
+    await waitFor(() => { expect(node(view.container, '[data-inbox-sources-loading]')).toBeTruthy() })
+    await act(async () => {
+      resolveSources?.(ok({ sources: [], health: { total: 0, ok: 0, error: 0, paused: 0 } }))
+    })
+    await waitFor(() => { expect(node(view.container, '[data-inbox-sources-empty]')).toBeTruthy() })
+  })
+
+  it('closes the reader with Escape and returns focus to the row', async () => {
+    const backend = makeBackend()
+    const view = render(<InboxView {...makeProps(backend.call)} t={t} />)
+    await waitFor(() => { expect(node(view.container, '[data-inbox-entry="e1"]')).toBeTruthy() })
+    fireEvent.click(node(view.container, '[data-inbox-entry="e1"]'))
+    await waitFor(() => { expect(node(view.container, '[data-inbox-reader-content]')).toBeTruthy() })
+    const field = document.createElement('input')
+    document.body.append(field)
+    fireEvent.keyDown(field, { key: 'Escape' })
+    fireEvent.keyDown(document, { key: 'Enter' })
+    expect(node(view.container, '[data-inbox-reader-content]')).toBeTruthy()
+    field.remove()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => { expect(node(view.container, '[data-inbox-reader-empty]')).toBeTruthy() })
+    await waitFor(() => { expect(document.activeElement?.getAttribute('data-inbox-entry')).toBe('e1') })
   })
 })
 
@@ -645,7 +757,91 @@ describe('inbox view final gaps', () => {
     const view = render(<InboxView {...makeProps(call)} t={t} />)
     await waitFor(() => { expect(node(view.container, '[data-inbox-entry="e1"]')).toBeTruthy() })
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent?.startsWith('来源') === true)!)
-    await waitFor(() => { expect(node(view.container, '[data-inbox-error]').textContent).toContain('sources failed') })
+    await waitFor(() => { expect(node(view.container, '[data-inbox-sources-failure]')).toBeTruthy() })
+    expect(node(view.container, '[data-inbox-sources-failure]').textContent).toContain('sources failed')
+    fireEvent.click(node(view.container, '[data-inbox-sources-retry]'))
+    await waitFor(() => { expect(node(view.container, '[data-inbox-sources-failure]')).toBeTruthy() })
+  })
+
+  it('reports a settings preview failure in the dialog', async () => {
+    const backend = makeBackend()
+    const base = backend.call
+    const call = vi.fn(async (name: string, args: unknown) => name === 'previewSettings' ? failed('preview failed') : base(name, args))
+    const view = render(<InboxView {...makeProps(call)} t={t} />)
+    await waitFor(() => { expect(node(view.container, '[data-inbox-entry="e1"]')).toBeTruthy() })
+    fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '设置')!)
+    await waitFor(() => { expect(node(document, '[data-inbox-dialog="settings"]')).toBeTruthy() })
+    fireEvent.click(Array.from(document.querySelectorAll('[data-inbox-dialog="settings"] button')).find(button => button.textContent === '保存设置')!)
+    await waitFor(() => { expect(node(document, '[data-inbox-dialog-error]').textContent).toContain('preview failed') })
+  })
+
+  it('does not present a refused source read as zero sources', async () => {
+    const backend = makeBackend()
+    const base = backend.call
+    const call = vi.fn(async (name: string, args: unknown) => name === 'listSources'
+      ? { callId: 'c', status: 'failed' as const, error: { code: 'app.capability-not-approved', message: 'no storage' } }
+      : base(name, args))
+    const view = render(<InboxView {...makeProps(call)} t={t} />)
+    await waitFor(() => { expect(node(view.container, '[data-inbox-entry="e1"]')).toBeTruthy() })
+    fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent?.startsWith('来源') === true)!)
+    await waitFor(() => { expect(node(view.container, '[data-inbox-sources-failure="not-approved"]')).toBeTruthy() })
+    expect(view.container.querySelector('[data-inbox-sources-summary]')).toBeNull()
+    expect(node(view.container, '[data-inbox-sources-failure="not-approved"]').textContent).toContain('尚未读取来源')
+  })
+
+  it('offers the add action when the source read succeeds with no sources', async () => {
+    const backend = makeBackend([baseEntry, second], [])
+    const view = render(<InboxView {...makeProps(backend.call)} t={t} />)
+    await waitFor(() => { expect(node(view.container, '[data-inbox-entry="e1"]')).toBeTruthy() })
+    fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent?.startsWith('来源') === true)!)
+    await waitFor(() => { expect(node(view.container, '[data-inbox-sources-empty]')).toBeTruthy() })
+    fireEvent.click(node(view.container, '[data-inbox-sources-empty-add]'))
+    await waitFor(() => { expect(node(document, '[data-inbox-dialog="source"]')).toBeTruthy() })
+  })
+
+  it('keeps the sources already read when a refresh read fails', async () => {
+    const backend = makeBackend()
+    const base = backend.call
+    let fail = false
+    const call = vi.fn(async (name: string, args: unknown) => fail && name === 'listSources' ? failed('refresh down') : base(name, args))
+    let changed: (() => void) | undefined
+    const view = render(<InboxView {...makeProps(call, { onChanged: (listener: () => void) => { changed = listener; return () => undefined } })} t={t} />)
+    await waitFor(() => { expect(node(view.container, '[data-inbox-entry="e1"]')).toBeTruthy() })
+    fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent?.startsWith('来源') === true)!)
+    await waitFor(() => { expect(node(view.container, '[data-inbox-sources]')).toBeTruthy() })
+    fail = true
+    act(() => { changed?.() })
+    await waitFor(() => { expect(node(view.container, '[data-inbox-error]').textContent).toContain('refresh down') })
+    expect(node(view.container, '[data-inbox-sources]')).toBeTruthy()
+    expect(view.container.querySelector('[data-inbox-sources-failure]')).toBeNull()
+  })
+
+  it('saves and marks a list row read without opening it', async () => {
+    const backend = makeBackend([{ ...baseEntry, needRead: true }, second])
+    const view = render(<InboxView {...makeProps(backend.call)} t={t} />)
+    await waitFor(() => { expect(node(view.container, '[data-inbox-entry="e1"]')).toBeTruthy() })
+    expect(node(view.container, '[data-inbox-filter-count="need"]').textContent).toBe('1')
+    fireEvent.click(node(view.container, '[data-inbox-entry-favorite="e1"]'))
+    await waitFor(() => { expect(node(view.container, '[data-inbox-entry-favorite="e1"]').getAttribute('aria-pressed')).toBe('true') })
+    expect(backend.calls.some(entry => entry.op === 'favorite' && entry.args.id === 'e1' && entry.args.favorite === true)).toBe(true)
+    fireEvent.click(node(view.container, '[data-inbox-entry-read="e1"]'))
+    await waitFor(() => { expect(node(view.container, '[data-inbox-entry-read="e1"]').getAttribute('aria-pressed')).toBe('true') })
+    expect(view.container.querySelector('[data-inbox-filter-count="need"]')).toBeNull()
+    expect(view.container.querySelector('[data-inbox-filter-count="unread"]')).toBeNull()
+    expect(view.container.querySelector('[data-inbox-reader-content]')).toBeNull()
+  })
+
+  it('reports failed row actions without changing the row', async () => {
+    const backend = makeBackend([{ ...baseEntry, needRead: true }, second])
+    const base = backend.call
+    const call = vi.fn(async (name: string, args: unknown) => name === 'favorite' || name === 'markRead' ? failed('row action failed') : base(name, args))
+    const view = render(<InboxView {...makeProps(call)} t={t} />)
+    await waitFor(() => { expect(node(view.container, '[data-inbox-entry="e1"]')).toBeTruthy() })
+    fireEvent.click(node(view.container, '[data-inbox-entry-favorite="e1"]'))
+    await waitFor(() => { expect(node(view.container, '[data-inbox-error]').textContent).toContain('row action failed') })
+    expect(node(view.container, '[data-inbox-entry-favorite="e1"]').getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(node(view.container, '[data-inbox-entry-read="e1"]'))
+    await waitFor(() => { expect(node(view.container, '[data-inbox-entry-read="e1"]').getAttribute('aria-pressed')).toBe('false') })
   })
 
   it('changes each settings interval', async () => {
@@ -653,11 +849,11 @@ describe('inbox view final gaps', () => {
     const view = render(<InboxView {...makeProps(backend.call)} t={t} />)
     await waitFor(() => { expect(node(view.container, '[data-inbox-entry="e1"]')).toBeTruthy() })
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '设置')!)
-    await waitFor(() => { expect(node(view.container, '[data-inbox-dialog="settings"]')).toBeTruthy() })
-    const inputs = Array.from(view.container.querySelectorAll('[data-inbox-dialog="settings"] input'))
+    await waitFor(() => { expect(node(document, '[data-inbox-dialog="settings"]')).toBeTruthy() })
+    const inputs = Array.from(document.querySelectorAll('[data-inbox-dialog="settings"] input'))
     expect(inputs.length).toBeGreaterThanOrEqual(5)
     for (const [index, input] of inputs.slice(0, 5).entries()) fireEvent.change(input, { target: { value: String(60 + index) } })
-    fireEvent.click(Array.from(view.container.querySelectorAll('[data-inbox-dialog="settings"] button')).find(button => button.textContent === '取消')!)
+    fireEvent.click(Array.from(document.querySelectorAll('[data-inbox-dialog="settings"] button')).find(button => button.textContent === '取消')!)
   })
 })
 
@@ -708,10 +904,10 @@ describe('paging and first-read failure', () => {
     await waitFor(() => { expect(backend.calls.some(entry => entry.op === 'markRead' && entry.args.read === true)).toBe(true) })
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent?.startsWith('来源') === true)!)
     await waitFor(() => { expect(node(view.container, '[data-inbox-source="rss:a"]')).toBeTruthy() })
-    fireEvent.click(Array.from(view.container.querySelectorAll('[data-inbox-source="rss:a"] button')).find(button => button.textContent === '刷新')!)
+    sourceAction(view.container, 'rss:a', '刷新')
     await waitFor(() => { expect(call.mock.calls.some(([op, args]) => op === 'refresh' && (args as { sourceId?: string }).sourceId === 'rss:a')).toBe(true) })
     failSource = true
-    fireEvent.click(Array.from(view.container.querySelectorAll('[data-inbox-source="rss:a"] button')).find(button => button.textContent === '刷新')!)
+    sourceAction(view.container, 'rss:a', '刷新')
     await waitFor(() => { expect(node(view.container, '[data-inbox-error]').textContent).toContain('source down') })
   })
 
@@ -765,7 +961,7 @@ describe('paging and first-read failure', () => {
     const call = vi.fn(async (op: string, args: unknown) => op === 'getEntry' ? missing : backend.call(op, args))
     const route = { appId: 'inbox', record: { appId: 'inbox', kind: 'entry', id: 'e1' }, nonce: 'return-2' }
     const view = render(<InboxView {...makeProps(call, { route })} t={t} />)
-    await waitFor(() => { expect(node(view.container, '[data-inbox-notice]').textContent).toContain('记录已不存在') })
+    await waitFor(() => { expect(node(document.body, '[data-inbox-notice]').textContent).toContain('记录已不存在') })
     expect(view.container.querySelector('[data-inbox-reader]')?.textContent).toContain(t('view.selectEntry'))
     expect(view.container.querySelector('[data-inbox-error]')).toBeNull()
     await waitFor(() => { expect(node(view.container, '[data-inbox-entry="e2"]')).toBeTruthy() })
@@ -779,11 +975,11 @@ describe('paging and first-read failure', () => {
     const view = render(<InboxView {...makeProps(call)} t={t} />)
     await waitFor(() => { expect(node(view.container, '[data-inbox-entry="e1"]')).toBeTruthy() })
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '设置')!)
-    await waitFor(() => { expect(node(view.container, '[data-inbox-settings-error]').textContent).toContain('settings down') })
-    expect(node(view.container, '[data-inbox-settings-error]').textContent).toContain('设置读取失败')
+    await waitFor(() => { expect(node(document, '[data-inbox-settings-error]').textContent).toContain('settings down') })
+    expect(node(document, '[data-inbox-settings-error]').textContent).toContain('设置读取失败')
     fail = false
-    fireEvent.click(Array.from(view.container.querySelectorAll('[data-inbox-settings-error] button')).find(button => button.textContent === '重试')!)
-    await waitFor(() => { expect(view.container.querySelector('[data-inbox-dialog="settings"] input')).toBeTruthy() })
+    fireEvent.click(Array.from(document.querySelectorAll('[data-inbox-settings-error] button')).find(button => button.textContent === '重试')!)
+    await waitFor(() => { expect(document.querySelector('[data-inbox-dialog="settings"] input')).toBeTruthy() })
   })
 })
 
@@ -871,8 +1067,8 @@ describe('empty states', () => {
     fireEvent.click(tabButton(first.container, '稍后读'))
     await waitFor(() => { expect(node(first.container, '[data-inbox-empty="saved"]')).toBeTruthy() })
     fireEvent.click(node(first.container, '[data-inbox-empty-add-link]'))
-    await waitFor(() => { expect(node(first.container, '[data-inbox-dialog="link"]')).toBeTruthy() })
-    fireEvent.click(node(first.container, '[data-inbox-dialog="link"] [aria-label="关闭"]'))
+    await waitFor(() => { expect(node(document, '[data-inbox-dialog="link"]')).toBeTruthy() })
+    fireEvent.click(document.querySelector('[role="dialog"] button[aria-label="关闭"]')!)
     fireEvent.click(node(first.container, '[data-inbox-empty-inbox]'))
     await waitFor(() => { expect(node(first.container, '[data-inbox-empty="first"]')).toBeTruthy() })
     first.unmount()
@@ -924,7 +1120,8 @@ describe('focus and row semantics', () => {
     expect(node(view.container, '[data-inbox-filter="all"]').getAttribute('aria-pressed')).toBe('true')
     expect(node(view.container, '[data-inbox-filter="unread"]').getAttribute('aria-pressed')).toBe('false')
     expect(node(view.container, '[data-inbox-entry="e1"]').textContent).toContain('未读')
-    expect(node(view.container, '[data-inbox-entry="e2"]').textContent).toContain('收藏')
+    expect(node(view.container, '[data-inbox-entry-favorite="e2"]').getAttribute('aria-pressed')).toBe('true')
+    expect(node(view.container, '[data-inbox-entry-favorite="e2"]').getAttribute('aria-label')).toContain('取消收藏')
     fireEvent.click(node(view.container, '[data-inbox-filter="unread"]'))
     await waitFor(() => { expect(node(view.container, '[data-inbox-filter="unread"]').getAttribute('aria-pressed')).toBe('true') })
     expect(node(view.container, '[data-inbox-filter="all"]').getAttribute('aria-pressed')).toBe('false')
@@ -946,7 +1143,7 @@ describe('grouped inbox and source actions', () => {
     const view = render(<InboxView {...makeProps(backend.call)} t={t} />)
     await waitFor(() => { expect(node(view.container, '[data-inbox-group="rss:a"]')).toBeTruthy() })
     const group = node(view.container, '[data-inbox-group="rss:a"]')
-    expect(group.querySelectorAll('[data-inbox-entry]')).toHaveLength(3)
+    expect(group.querySelectorAll('[data-inbox-entry]')).toHaveLength(5)
     expect(group.textContent).toContain('5 未读')
     expect(node(view.container, '[data-inbox-summary]').textContent).toContain('5 条 · 5 未读')
     expect(group.querySelector('[data-inbox-group-toggle="rss:a"]')?.getAttribute('aria-expanded')).toBe('true')
@@ -954,7 +1151,54 @@ describe('grouped inbox and source actions', () => {
     expect(node(view.container, '[data-inbox-group-toggle="rss:a"]').getAttribute('aria-expanded')).toBe('false')
     expect(group.querySelectorAll('[data-inbox-entry]')).toHaveLength(0)
     fireEvent.click(node(view.container, '[data-inbox-group-toggle="rss:a"]'))
-    expect(group.querySelectorAll('[data-inbox-entry]')).toHaveLength(3)
+    expect(group.querySelectorAll('[data-inbox-entry]')).toHaveLength(5)
+  })
+
+  it('loads more entries inside a group without leaving the grouped list', async () => {
+    const dozen = Array.from({ length: 12 }, (_, index) => ({
+      ...baseEntry,
+      id: `g${String(index)}`,
+      externalId: `gx${String(index)}`,
+      title: `Grouped ${String(index)}`,
+      publishedAt: 100 - index,
+    }))
+    const backend = makeBackend(dozen)
+    const view = render(<InboxView {...makeProps(backend.call)} t={t} />)
+    await waitFor(() => { expect(node(view.container, '[data-inbox-group="rss:a"]')).toBeTruthy() })
+    expect(view.container.querySelectorAll('[data-inbox-entry]')).toHaveLength(5)
+    expect(node(view.container, '[data-inbox-group-more="rss:a"]').textContent).toContain('还有 7 条')
+    fireEvent.click(node(view.container, '[data-inbox-group-more="rss:a"]'))
+    await waitFor(() => { expect(view.container.querySelectorAll('[data-inbox-entry]')).toHaveLength(12) })
+    expect(view.container.querySelector('[data-inbox-group-more="rss:a"]')).toBeNull()
+    expect(backend.calls.some(call => call.op === 'listEntries' && call.args.sourceId === 'rss:a' && call.args.offset === 5)).toBe(true)
+  })
+
+  it('surfaces a failed group load-more and keeps the existing rows', async () => {
+    const dozen = Array.from({ length: 12 }, (_, index) => ({
+      ...baseEntry,
+      id: `f${String(index)}`,
+      externalId: `fx${String(index)}`,
+      title: `Failed ${String(index)}`,
+      publishedAt: 100 - index,
+    }))
+    const base = makeBackend(dozen).call
+    let throwNext = false
+    const call = vi.fn(async (op: string, args: unknown) => {
+      if (op === 'listEntries' && (args as { offset?: number }).offset === 5) {
+        if (throwNext) throw new Error('socket closed')
+        return failed('load more down')
+      }
+      return base(op, args)
+    }) as unknown as Call
+    const view = render(<InboxView {...makeProps(call)} t={t} />)
+    await waitFor(() => { expect(node(view.container, '[data-inbox-group="rss:a"]')).toBeTruthy() })
+    fireEvent.click(node(view.container, '[data-inbox-group-more="rss:a"]'))
+    await waitFor(() => { expect(node(view.container, '[data-inbox-error]').textContent).toContain('load more down') })
+    expect(view.container.querySelectorAll('[data-inbox-entry]')).toHaveLength(5)
+    throwNext = true
+    fireEvent.click(node(view.container, '[data-inbox-group-more="rss:a"]'))
+    await waitFor(() => { expect(node(view.container, '[data-inbox-error]')).toBeTruthy() })
+    expect(view.container.querySelectorAll('[data-inbox-entry]')).toHaveLength(5)
   })
 
   it('switches between source and time layouts and filters one source', async () => {
@@ -993,6 +1237,8 @@ describe('grouped inbox and source actions', () => {
     await waitFor(() => { expect(node(readyView.container, '[data-inbox-empty="ready"]')).toBeTruthy() })
     fireEvent.click(node(readyView.container, '[data-inbox-empty-refresh]'))
     await waitFor(() => { expect(ready.calls.some(call => call.op === 'refresh')).toBe(true) })
+    fireEvent.click(node(readyView.container, '[data-inbox-empty-sources]'))
+    await waitFor(() => { expect(node(readyView.container, '[data-inbox-sources]')).toBeTruthy() })
     readyView.unmount()
 
     const paused = makeBackend([], sources.map(source => ({ ...source, enabled: false })))
@@ -1023,11 +1269,11 @@ describe('grouped inbox and source actions', () => {
     await waitFor(() => { expect(node(view.container, '[data-inbox-entry="e1"]')).toBeTruthy() })
     fireEvent.click(tabButton(view.container, '来源'))
     await waitFor(() => { expect(node(view.container, '[data-inbox-source-counts="rss:a"]').textContent).toContain('2 条 · 1 未读') })
-    fireEvent.click(node(view.container, '[data-inbox-source-read="rss:a"]'))
+    sourceAction(view.container, 'rss:a', '全部标为已读')
     await waitFor(() => { expect(document.querySelector('[data-confirm-dialog]')).not.toBeNull() })
     fireEvent.click(document.querySelector('[data-confirm-accept]') as HTMLButtonElement)
     await waitFor(() => { expect(backend.calls.some(call => call.op === 'markSourceRead' && call.args.sourceId === 'rss:a')).toBe(true) })
-    fireEvent.click(node(view.container, '[data-inbox-source-clear="rss:a"]'))
+    sourceAction(view.container, 'rss:a', '清空条目')
     await waitFor(() => { expect(document.querySelector('[data-confirm-dialog]')).not.toBeNull() })
     fireEvent.click(document.querySelector('[data-confirm-accept]') as HTMLButtonElement)
     await waitFor(() => { expect(backend.calls.some(call => call.op === 'clearEntries' && call.args.sourceId === 'rss:a')).toBe(true) })
@@ -1140,26 +1386,26 @@ describe('group fallbacks and source action failures', () => {
     const view = render(<InboxView {...makeProps(call)} t={t} />)
     await waitFor(() => { expect(node(view.container, '[data-inbox-entry="e1"]')).toBeTruthy() })
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '刷新')!)
-    await waitFor(() => { expect(node(view.container, '[data-inbox-notice]').textContent).toContain('刷新已在进行') })
+    await waitFor(() => { expect(node(document.body, '[data-inbox-notice]').textContent).toContain('刷新已在进行') })
     refreshMode = 'none'
     fireEvent.click(Array.from(view.container.querySelectorAll('button')).find(button => button.textContent === '刷新')!)
-    await waitFor(() => { expect(node(view.container, '[data-inbox-notice]').textContent).toContain('没有可刷新的来源') })
+    await waitFor(() => { expect(node(document.body, '[data-inbox-notice]').textContent).toContain('没有可刷新的来源') })
     fireEvent.click(tabButton(view.container, '来源'))
-    await waitFor(() => { expect(node(view.container, '[data-inbox-source-read="rss:a"]')).toBeTruthy() })
-    fireEvent.click(node(view.container, '[data-inbox-source-read="rss:a"]'))
+    await waitFor(() => { expect(node(view.container, '[data-inbox-source-menu="rss:a"]')).toBeTruthy() })
+    sourceAction(view.container, 'rss:a', '全部标为已读')
     await waitFor(() => { expect(document.querySelector('[data-confirm-dialog]')).not.toBeNull() })
     fireEvent.click(document.querySelector('[data-confirm-cancel]') as HTMLButtonElement)
     expect(call.mock.calls.some(([op]) => op === 'markSourceRead')).toBe(false)
-    fireEvent.click(node(view.container, '[data-inbox-source-read="rss:a"]'))
+    sourceAction(view.container, 'rss:a', '全部标为已读')
     await waitFor(() => { expect(document.querySelector('[data-confirm-dialog]')).not.toBeNull() })
     fireEvent.click(document.querySelector('[data-confirm-accept]') as HTMLButtonElement)
     await waitFor(() => { expect(node(view.container, '[data-inbox-error]').textContent).toContain('mark failed') })
-    fireEvent.click(node(view.container, '[data-inbox-source-clear="rss:a"]'))
+    sourceAction(view.container, 'rss:a', '清空条目')
     await waitFor(() => { expect(document.querySelector('[data-confirm-dialog]')).not.toBeNull() })
     fireEvent.click(document.querySelector('[data-confirm-cancel]') as HTMLButtonElement)
     expect(call.mock.calls.some(([op]) => op === 'clearEntries')).toBe(false)
     failMark = false
-    fireEvent.click(node(view.container, '[data-inbox-source-clear="rss:a"]'))
+    sourceAction(view.container, 'rss:a', '清空条目')
     await waitFor(() => { expect(document.querySelector('[data-confirm-dialog]')).not.toBeNull() })
     fireEvent.click(document.querySelector('[data-confirm-accept]') as HTMLButtonElement)
     await waitFor(() => { expect(node(view.container, '[data-inbox-error]').textContent).toContain('clear failed') })
@@ -1169,17 +1415,10 @@ describe('group fallbacks and source action failures', () => {
     const many = Array.from({ length: 60 }, (_, index) => ({
       ...baseEntry, id: `p${String(index)}`, externalId: `px${String(index)}`, title: `Page ${String(index)}`,
     }))
-    const backend = makeBackend(many)
-    const base = backend.call
-    const call = vi.fn(async (op: string, args: unknown) => {
-      const outcome = await base(op, args)
-      if (op === 'listEntries' && (args as { offset?: number }).offset === 50 && outcome.status === 'success') {
-        const result = outcome.result as { entries: EntryFixture[] }
-        result.entries = [backend.entries[0]!, ...result.entries]
-      }
-      return outcome
-    })
-    const view = render(<InboxView {...makeProps(call)} t={t} />)
+    // The second page repeats the first entry: the server paginated over a
+    // shifted window, so the view must dedupe it rather than render 61 rows.
+    const backend = makeBackend([...many.slice(0, 50), many[0]!, ...many.slice(50)])
+    const view = render(<InboxView {...makeProps(backend.call)} t={t} />)
     fireEvent.click(node(view.container, '[data-inbox-layout="time"]'))
     await waitFor(() => { expect(view.container.querySelectorAll('[data-inbox-entry]')).toHaveLength(50) })
     fireEvent.click(node(view.container, '[data-inbox-load-more]'))
@@ -1192,6 +1431,88 @@ describe('group fallbacks and source action failures', () => {
     await waitFor(() => { expect(backend.calls.some(entry => entry.op === 'markRead' && entry.args.read === true)).toBe(true) })
     fireEvent.click(readerButton(view.container, '收藏'))
     await waitFor(() => { expect(backend.calls.some(entry => entry.op === 'favorite')).toBe(true) })
+  })
+
+  it('shows need-read counts, row tags and the need-read filter', async () => {
+    const needEntry: EntryFixture = { ...baseEntry, id: 'need', title: 'Need one', needRead: true }
+    const browseEntry: EntryFixture = { ...baseEntry, id: 'browse', title: 'Browse one', needRead: false }
+    const backend = makeBackend([needEntry, browseEntry], [{ ...sources[0]!, needRead: true, needReadCount: 1 }])
+    const view = render(<InboxView {...makeProps(backend.call)} t={t} />)
+    await waitFor(() => { expect(node(view.container, '[data-inbox-entry="need"]')).toBeTruthy() })
+    expect(node(view.container, '[data-inbox-need-badge]').textContent).toBe('1')
+    expect(node(view.container, '[data-inbox-filter-count="need"]').textContent).toBe('1')
+    expect(node(view.container, '[data-inbox-summary]').textContent).toContain('1 需读 · 2 未读')
+    expect(node(view.container, '[data-inbox-entry="need"]').getAttribute('data-inbox-entry-need-read')).toBe('true')
+    expect(node(view.container, '[data-inbox-entry="need"]').textContent).toContain('需读')
+    expect(node(view.container, '[data-inbox-entry="browse"]').getAttribute('data-inbox-entry-need-read')).toBe('false')
+    expect(node(view.container, '[data-inbox-entry="browse"]').textContent).toContain('仅浏览')
+
+    fireEvent.click(node(view.container, '[data-inbox-filter="need"]'))
+    await waitFor(() => { expect(backend.calls.some(entry => entry.op === 'listGroups' && entry.args.needRead === true)).toBe(true) })
+    await waitFor(() => { expect(view.container.querySelectorAll('[data-inbox-entry]')).toHaveLength(1) })
+    expect(node(view.container, '[data-inbox-entry="need"]')).toBeTruthy()
+  })
+
+  it('sets an entry reading mode from the reader and updates the badge', async () => {
+    const needEntry: EntryFixture = { ...baseEntry, id: 'need', title: 'Need one', needRead: true }
+    const backend = makeBackend([needEntry], [{ ...sources[0]!, needRead: true, needReadCount: 1 }])
+    const view = render(<InboxView {...makeProps(backend.call)} t={t} />)
+    await waitFor(() => { expect(node(view.container, '[data-inbox-entry="need"]')).toBeTruthy() })
+    fireEvent.click(node(view.container, '[data-inbox-entry="need"]'))
+    await waitFor(() => { expect(node(view.container, '[data-inbox-reading-mode]')).toBeTruthy() })
+    expect((node(view.container, '[data-inbox-reading-mode]') as HTMLSelectElement).value).toBe('inherit')
+    fireEvent.change(node(view.container, '[data-inbox-reading-mode]'), { target: { value: 'browse' } })
+    await waitFor(() => { expect(backend.calls.some(entry => entry.op === 'setNeedRead' && entry.args.needRead === false)).toBe(true) })
+    await waitFor(() => { expect((node(view.container, '[data-inbox-reading-mode]') as HTMLSelectElement).value).toBe('browse') })
+    expect(view.container.querySelector('[data-inbox-need-badge]')).toBeNull()
+  })
+
+  it('keeps the reader mode when setNeedRead fails', async () => {
+    const needEntry: EntryFixture = { ...baseEntry, id: 'need', title: 'Need one', needRead: true }
+    const base = makeBackend([needEntry], [{ ...sources[0]!, needRead: true, needReadCount: 1 }]).call
+    const call = vi.fn(async (op: string, args: unknown) => op === 'setNeedRead' ? failed('mode down') : base(op, args)) as unknown as Call
+    const view = render(<InboxView {...makeProps(call)} t={t} />)
+    await waitFor(() => { expect(node(view.container, '[data-inbox-entry="need"]')).toBeTruthy() })
+    fireEvent.click(node(view.container, '[data-inbox-entry="need"]'))
+    await waitFor(() => { expect(node(view.container, '[data-inbox-reading-mode]')).toBeTruthy() })
+    fireEvent.change(node(view.container, '[data-inbox-reading-mode]'), { target: { value: 'browse' } })
+    await waitFor(() => { expect(node(view.container, '[data-inbox-error]').textContent).toContain('mode down') })
+    expect((node(view.container, '[data-inbox-reading-mode]') as HTMLSelectElement).value).toBe('inherit')
+  })
+
+  it('toggles a source between need-read and browse from its card', async () => {
+    const backend = makeBackend([baseEntry], [{ ...sources[0]!, needRead: true, needReadCount: 1 }])
+    const view = render(<InboxView {...makeProps(backend.call)} t={t} />)
+    await waitFor(() => { expect(node(view.container, '[data-inbox-page]')).toBeTruthy() })
+    fireEvent.click(tabButton(view.container, '来源'))
+    await waitFor(() => { expect(node(view.container, '[data-inbox-source="rss:a"]')).toBeTruthy() })
+    fireEvent.click(node(view.container, '[data-inbox-source-need-read="rss:a"]'))
+    await waitFor(() => { expect(backend.calls.some(entry => entry.op === 'updateSource' && entry.args.patch && (entry.args.patch as Record<string, unknown>).needRead === false)).toBe(true) })
+    await waitFor(() => { expect(node(view.container, '[data-inbox-source="rss:a"]').textContent).toContain('仅浏览') })
+    expect(node(view.container, '[data-inbox-source-need-read="rss:a"]').textContent).toContain('设为需读')
+  })
+
+  it('sets the reading mode when adding and editing a source', async () => {
+    const backend = makeBackend()
+    const view = render(<InboxView {...makeProps(backend.call)} t={t} />)
+    await waitFor(() => { expect(node(view.container, '[data-inbox-page]')).toBeTruthy() })
+    fireEvent.click(tabButton(view.container, '来源'))
+    await waitFor(() => { expect(node(view.container, '[data-inbox-source="rss:a"]')).toBeTruthy() })
+    fireEvent.click(node(view.container, '[data-inbox-source-edit="rss:a"]'))
+    await waitFor(() => { expect(node(document, '[data-inbox-dialog="sourceEdit"]')).toBeTruthy() })
+    const editInputs = Array.from(document.querySelectorAll('[data-inbox-dialog="sourceEdit"] input'))
+    fireEvent.change(editInputs[0]!, { target: { value: 'Feed A renamed' } })
+    fireEvent.change(editInputs[1]!, { target: { value: '30' } })
+    fireEvent.change(node(document, '[data-inbox-source-edit-need-read]'), { target: { value: 'browse' } })
+    fireEvent.click([...document.querySelectorAll('[data-inbox-dialog="sourceEdit"] button')].find(button => button.textContent === '保存')!)
+    await waitFor(() => { expect(backend.calls.some(entry => entry.op === 'updateSource' && (entry.args.patch as Record<string, unknown>).needRead === false)).toBe(true) })
+
+    fireEvent.click([...view.container.querySelectorAll('button')].find(button => button.textContent === '添加来源')!)
+    await waitFor(() => { expect(node(document, '[data-inbox-dialog="source"]')).toBeTruthy() })
+    fireEvent.change(node(document, '[data-inbox-dialog="source"] [data-modal-autofocus]'), { target: { value: 'https://new.example/rss' } })
+    fireEvent.change(node(document, '[data-inbox-source-need-read-input]'), { target: { value: 'browse' } })
+    fireEvent.click([...document.querySelectorAll('[data-inbox-dialog="source"] button')].find(button => button.textContent === '添加')!)
+    await waitFor(() => { expect(backend.calls.some(entry => entry.op === 'addSource' && entry.args.needRead === false)).toBe(true) })
   })
 })
 

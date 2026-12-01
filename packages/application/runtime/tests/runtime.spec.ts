@@ -221,6 +221,34 @@ describe('permission', () => {
     expect(problems.join(' ')).toContain('channel down')
   })
 
+  it('carries the supplied interaction context into the confirmation request', async () => {
+    const seen: unknown[] = []
+    const runtime = new ApplicationRuntime()
+    runtime.useConfirmation({ ask: (request) => { seen.push(request.interaction); return Promise.resolve('allowed-once') } })
+    await runtime.register({
+      ...echoApp('guarded'),
+      ops: { echo: { ...echoApp('guarded').ops.echo!, exposure: { ai: 'confirm' } } },
+    })
+    const session = { kind: 'session' as const, sessionId: 'session-1', turnId: 'turn-1' }
+    expect(await runtime.call(asAiSession, 'guarded', 'echo', { text: 'x' }, undefined, undefined, undefined, session)).toMatchObject({ status: 'success' })
+    expect(seen).toEqual([session])
+  })
+
+  it('inherits the interaction context through a synchronous peer call', async () => {
+    const seen: unknown[] = []
+    const runtime = new ApplicationRuntime()
+    runtime.useConfirmation({ ask: (request) => { seen.push(request.interaction); return Promise.resolve('allowed-once') } })
+    const target = {
+      ...echoApp('target'),
+      ops: { echo: { ...echoApp('target').ops.echo!, exposure: { peers: 'confirm' as const } } },
+    }
+    await runtime.register(target)
+    await runtime.register(callerApp('caller', 'target'))
+    const page = { kind: 'page' as const, clientId: 'peer-1', pageId: 'page-1' }
+    expect(await runtime.call(asUser, 'caller', 'relay', { text: 'x' }, undefined, undefined, undefined, page)).toMatchObject({ status: 'success' })
+    expect(seen).toEqual([page])
+  })
+
   it('allows one confirmation for one call and never remembers it', async () => {
     const asked: string[] = []
     const runtime = new ApplicationRuntime()
@@ -250,13 +278,15 @@ describe('permission', () => {
         },
       },
     })
-    expect(await runtime.call(asAiSession, 'preview', 'echo', { text: 'x'.repeat(3000), token: 'super-secret', body: 'visible', nested: { a: { b: { c: 'deep' } } }, list: Array.from({ length: 25 }, () => 1), small: [1, 2], wide: Object.fromEntries(Array.from({ length: 25 }, (_, index) => [`k${String(index)}`, index])) }))
+    expect(await runtime.call(asAiSession, 'preview', 'echo', { text: 'x'.repeat(3000), token: 'super-secret', body: 'visible', nested: { a: { b: { c: 'deep' } } }, list: Array.from({ length: 25 }, () => 1), small: [1, 2], wide: Object.fromEntries(Array.from({ length: 25 }, (_, index) => [`k${String(index)}`, 'w'.repeat(300)])) }))
       .toMatchObject({ status: 'rejected', error: { code: 'platform.denied' } })
     expect(seen?.preview?.effect).toBe('write')
     const args = seen?.preview?.args ?? ''
     expect(args).toContain('[redacted]')
     expect(args).not.toContain('super-secret')
-    expect(args.length).toBeLessThanOrEqual(2049)
+    // The wide object survives the per-value clamps but not the byte cap: the
+    // preview is cut at 2048 bytes plus the ellipsis.
+    expect(args.length).toBe(2049)
     expect(args).toContain('visible')
     expect(args).toContain('[depth]')
     expect(args).toContain('[redacted]')
@@ -354,7 +384,7 @@ describe('permission', () => {
     strict.useGrantStore(unreadable)
     await strict.register({
       ...echoApp('target'),
-      ops: { echo: { ...echoApp('target').ops.echo!, exposure: { peers: 'confirm' } } },
+      ops: { echo: { ...echoApp('target').ops.echo!, exposure: { peers: 'confirm' as const } } },
     })
     await strict.register(callerApp('caller', 'target'))
     await expect(strict.call(asApp('caller'), 'target', 'echo', { text: 'x' })).resolves.toMatchObject({ status: 'rejected', error: { code: 'platform.confirmation-unavailable' } })

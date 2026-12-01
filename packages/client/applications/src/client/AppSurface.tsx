@@ -17,7 +17,7 @@
  */
 import { useRef, type ReactNode } from 'react'
 import { Button } from '@matrix1001/dsh-application-harness-client-chrome'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { AppInfo } from '@matrix1001/dsh-application-harness-host-bridge/client'
 import type { ApplicationView, ApplicationViewProps } from './contract.ts'
 import type { ApplicationsState } from './shell.ts'
@@ -45,6 +45,8 @@ export interface AppSurfaceProps {
   readonly onLaterOnboarding: (appId: string, fingerprint: string) => Promise<boolean>
   /** The management page is showing above the surface; do not also trap focus in the onboarding Modal. */
   readonly onboardingSuppressed?: boolean
+  /** A narrow dock covers the surface: keep its controls out of the tab order. */
+  readonly covered?: boolean
   /** The application whose page is showing. */
   readonly app: AppInfo | undefined
   /** Its registration. */
@@ -75,7 +77,7 @@ export interface AppSurfaceProps {
  * @returns the surface element.
  */
 export function AppSurface(props: AppSurfaceProps): ReactNode {
-  const { state, app, view, viewport, anyPage, readEpoch, viewProps, onRetry, onRetryRead, onManage, onManagePermissions, onAllowOnboarding, onLaterOnboarding, onDebug, onboardingSuppressed = false, t } = props
+  const { state, app, view, viewport, anyPage, readEpoch, viewProps, onRetry, onRetryRead, onManage, onManagePermissions, onAllowOnboarding, onLaterOnboarding, onDebug, onboardingSuppressed = false, covered = false, t } = props
   const apps = state.apps
   // The refusal still has ONE job here: the onboarding card's own approval path
   // re-runs the page's read when it clears a capability refusal. The notice
@@ -102,9 +104,13 @@ export function AppSurface(props: AppSurfaceProps): ReactNode {
   })
 
   return (
-    <div className={css.surface} ref={surface} data-app-surface>
-      {/* The column the page is handed: a `fill` page gets the surface's height,
-          a `flow` page stays an ordinary block the outer surface scrolls. */}
+    <div className={css.surface} ref={surface} data-app-surface inert={covered || undefined} aria-hidden={covered || undefined}>
+      {/* The column the page is handed: it is also the page's width reference
+          (`container-type` in the stylesheet), so a page never builds its own
+          container. A `fill` page gets the surface's height AND its edges — the
+          stylesheet negates the shell's insets on the view host below, because
+          the column itself must keep the padded width for the query. A `flow`
+          page stays an ordinary block the outer surface scrolls. */}
       <div
         className={layout === 'fill' ? `${css.content} ${css.contentFill ?? ''}` : css.content}
         data-app-content
@@ -155,7 +161,12 @@ export function AppSurface(props: AppSurfaceProps): ReactNode {
                           t={t}
                         />
                         )}
-                        <div className={css.viewHost} data-app-view-host data-readonly={statusOf(app) !== 'available' ? 'true' : undefined} aria-disabled={statusOf(app) !== 'available'}>
+                        <div
+                          className={layout === 'fill' ? `${css.viewHost} ${css.viewBleed ?? ''}` : css.viewHost}
+                          data-app-view-host
+                          data-readonly={statusOf(app) !== 'available' ? 'true' : undefined}
+                          aria-disabled={statusOf(app) !== 'available'}
+                        >
                           <view.Component key={`${app.id}:${readEpoch}`} {...viewProps(app.id)} />
                         </div>
                       </>

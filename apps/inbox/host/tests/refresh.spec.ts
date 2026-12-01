@@ -35,6 +35,7 @@ function source(overrides: Partial<Source> = {}): Source {
     name: 'Feed',
     url: 'https://feed.test/rss',
     enabled: true,
+    needRead: true,
     intervalMs: 60_000,
     config: {},
     removed: false,

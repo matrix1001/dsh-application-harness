@@ -18,6 +18,8 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { renderHero } from '../readme-hero.mjs'
+import { renderDifference } from '../readme-compare.mjs'
+import { renderPermissions } from '../readme-permissions.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const DOCS = join(ROOT, 'docs')
@@ -241,4 +243,14 @@ test('prose stays inside the ratchet budget', (t) => {
 test('the README hero figure is the generator output', () => {
   const committed = readFileSync(join(ROOT, 'docs/assets/readme/hero.svg'), 'utf8')
   assert.equal(committed.replaceAll('\r\n', '\n'), renderHero(), 'docs/assets/readme/hero.svg is generated — edit scripts/readme-hero.mjs and rerun it')
+})
+
+test('the README difference figure is the generator output', () => {
+  const committed = readFileSync(join(ROOT, 'docs/assets/readme/difference.svg'), 'utf8')
+  assert.equal(committed.replaceAll('\r\n', '\n'), renderDifference(), 'docs/assets/readme/difference.svg is generated — edit scripts/readme-compare.mjs and rerun it')
+})
+
+test('the README permission figure is the generator output', () => {
+  const committed = readFileSync(join(ROOT, 'docs/assets/readme/permissions.svg'), 'utf8')
+  assert.equal(committed.replaceAll('\r\n', '\n'), renderPermissions(), 'docs/assets/readme/permissions.svg is generated — edit scripts/readme-permissions.mjs and rerun it')
 })

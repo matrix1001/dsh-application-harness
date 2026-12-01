@@ -108,12 +108,19 @@ describe('the shell’s defined primitives', () => {
 })
 
 describe('the area’s layout invariants', () => {
-  it('never becomes a CSS container for the pages’ fixed overlays', () => {
-    expect(sources.area).not.toMatch(/container-type\s*:/u)
+  it('contains only the page content column, never the area or its navigation', () => {
+    // The content column is the page's width reference. Containment must stop
+    // there: any ancestor would re-anchor the page's fixed overlays (and every
+    // overlay inside the column portals to the body, asserted by its own suite).
+    const stripped = sources.area.replace(/\/\*[\s\S]*?\*\//gu, '')
+    const contentBody = ruleBody(stripped, '.content')
+    expect(contentBody).toMatch(/container-type:\s*inline-size/u)
+    const withoutContent = stripped.replace(contentBody ?? '', '')
+    expect(withoutContent).not.toMatch(/container-type\s*:/u)
     expect(sources.lists).not.toMatch(/container-type\s*:/u)
     // A container QUERY is the same containment by another spelling.
-    expect(sources.area).not.toMatch(/@container/u)
-    expect(sources.lists).not.toMatch(/@container/u)
+    expect(stripped).not.toMatch(/@container/u)
+    expect(sources.lists.replace(/\/\*[\s\S]*?\*\//gu, '')).not.toMatch(/@container/u)
     // The outer box is a plain flex row: the frame fills it.
     expect(value(wide.area, 'area', 'display')).toBe('flex')
     expect(value(wide.area, 'frame', 'min-width')).toBe('0')
@@ -129,6 +136,11 @@ describe('the area’s layout invariants', () => {
     // to the page, whose own list/body scrolls inside it.
     expect(value(wide.area, 'contentFill', 'flex')).toBe('1 1 auto')
     expect(value(wide.area, 'contentFill', 'min-height')).toBe('0')
+    // `fill` also spans the surface: the shell negates its own insets on the
+    // view host instead of every application writing the same negative margins.
+    expect(value(wide.area, 'surface', 'padding')).toBe('var(--surface-pad-block) var(--surface-pad-inline) var(--surface-pad-bottom)')
+    expect(value(wide.area, 'viewBleed', 'margin-inline')).toBe('calc(-1 * var(--surface-pad-inline))')
+    expect(value(wide.area, 'viewBleed', 'margin-block-end')).toBe('calc(-1 * var(--surface-pad-bottom))')
   })
 
   it('no longer carries the removed navigation column or its drawer', () => {

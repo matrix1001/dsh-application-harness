@@ -8,7 +8,7 @@ import { ApplicationRuntime, type OperationContext } from '@matrix1001/dsh-appli
 import { AppStore } from '@matrix1001/dsh-application-harness-store'
 import type { ModelAskRequest, ModelAskResult, ModelPort } from '@matrix1001/dsh-application-harness-host-bridge'
 import * as NotesPlugin from '../src/index.ts'
-import { NotesDeclaration, NotesRepository } from '../src/app.ts'
+import { cappedRecord, NotesDeclaration, NotesRepository } from '../src/app.ts'
 import { AttachmentStore } from '../src/attachments.ts'
 
 const tempDirs: string[] = []
@@ -66,9 +66,10 @@ async function ok<T>(runtime: ApplicationRuntime, op: string, args: unknown = {}
 }
 
 /** A fully mounted notes application with an isolated attachment directory. */
-async function mount(options: { config?: boolean } = {}) {
+async function mount(options: { config?: boolean; beforeApply?: (store: AppStore) => Promise<void> } = {}) {
   const world = host()
   await world.runtime.grant(grant)
+  if (options.beforeApply !== undefined) await options.beforeApply(world.store)
   if (options.config === false) await NotesPlugin.apply(world.ctx)
   else await NotesPlugin.apply(world.ctx, { attachmentsPath: world.attachmentsPath })
   await ready(world.runtime)
@@ -77,6 +78,24 @@ async function mount(options: { config?: boolean } = {}) {
 
 /** Write a document straight into the namespace before the plugin mounts (import fixtures). */
 async function seed(store: AppStore, document: unknown): Promise<void> {
+  const gated = store.openForMount('notes')
+  gated.attach(access as never)
+  const seedDocument = document as {
+    notes?: readonly (Record<string, unknown> & { id: string; body: string })[]
+    receipts?: Readonly<Record<string, string>>
+    attachmentReceipts?: Readonly<Record<string, unknown>>
+  }
+  for (const note of seedDocument.notes ?? []) {
+    const { body, ...meta } = note
+    await gated.collections.open('note-meta').put(note.id, meta)
+    await gated.collections.open('note-body').put(note.id, body)
+  }
+  for (const [key, value] of Object.entries(seedDocument.receipts ?? {})) await gated.collections.open('receipts').put(key, value)
+  for (const [key, value] of Object.entries(seedDocument.attachmentReceipts ?? {})) await gated.collections.open('attachment-receipts').put(key, value)
+}
+
+/** Write a pre-record whole document straight into the namespace. */
+async function seedLegacy(store: AppStore, document: unknown): Promise<void> {
   const gated = store.openForMount('notes')
   gated.attach(access as never)
   await gated.documents.put('document', document, { schemaVersion: 2 })
@@ -158,6 +177,144 @@ describe('notes application', () => {
     expect(await runtime.call({ kind: 'human' }, 'notes', 'restore', { id: note!.id })).toMatchObject({ status: 'success' })
     expect((await runtime.call({ kind: 'human' }, 'notes', 'get', { id: note!.id }))).toMatchObject({ status: 'success' })
     expect(runtime.list()[0]?.declaration.data).toMatchObject({ kind: 'unified', namespace: 'notes' })
+    store.close()
+    await ctx.fiber.dispose()
+  })
+
+  it('duplicates a live note with a fresh id, a 「副本」 title and version 1', async () => {
+    const { ctx, runtime, store } = await mount()
+    const created = await ok<{ id: string }>(runtime, 'create', { body: '# Hello\n\nworld', tags: ['b', 'a'], pinned: true })
+    const copy = await ok<{ id: string; title: string; tags: string[]; pinned: boolean; version: number }>(runtime, 'duplicate', { id: created.id })
+    expect(copy.id).not.toBe(created.id)
+    expect(copy).toMatchObject({ title: '# Hello 副本', tags: ['a', 'b'], pinned: true, version: 1 })
+    // The copy is a real, independently readable note carrying the source body.
+    expect(await ok<{ title: string; body: string }>(runtime, 'get', { id: copy.id })).toMatchObject({ title: '# Hello 副本', body: '# Hello\n\nworld' })
+    const listed = await ok<Array<{ id: string }>>(runtime, 'list', {})
+    expect(listed.map(note => note.id).sort()).toEqual([created.id, copy.id].sort())
+    // Editing the copy never touches the original (fresh id, own version line).
+    expect(await ok<{ version: number }>(runtime, 'update', { id: copy.id, expectedVersion: 1, body: 'copy only' })).toMatchObject({ version: 2 })
+    expect(await ok<{ title: string }>(runtime, 'get', { id: created.id })).toMatchObject({ title: '# Hello' })
+    store.close()
+    await ctx.fiber.dispose()
+  })
+
+  it('purges the trash and the bytes only it referenced', async () => {
+    const { ctx, runtime, store, attachmentsPath } = await mount()
+    const note = await ok<{ id: string; version: number }>(runtime, 'create', { body: 'gone' })
+    await ok(runtime, 'uploadAttachment', {
+      noteId: note.id,
+      name: 'gone.png',
+      type: 'image/png',
+      dataBase64: encoded('gone-bytes'),
+    })
+    await ok(runtime, 'delete', { id: note.id })
+    expect(await ok<{ removed: number }>(runtime, 'purgeTrash')).toEqual({ removed: 1 })
+    expect(await ok<unknown[]>(runtime, 'list', { includeDeleted: true })).toEqual([])
+    expect(existsSync(attachmentsPath) ? readdirSync(attachmentsPath) : []).toEqual([])
+    expect(await ok<{ removed: number }>(runtime, 'purgeTrash')).toEqual({ removed: 0 })
+    store.close()
+    await ctx.fiber.dispose()
+  })
+
+  it('loads more than one metadata page and replays a persisted receipt', async () => {
+    const { ctx, runtime, store, attachmentsPath } = await host()
+    const notes = Array.from({ length: 501 }, (_, index) => ({
+      ...noteFixture({ id: `n_${String(index)}`, body: `body ${String(index)}`, createdAt: index, updatedAt: index }),
+      attachments: [],
+    }))
+    await seed(store, {
+      schemaVersion: 2,
+      notes,
+      receipts: { r1: 'n_0' },
+      attachmentReceipts: { a1: { noteId: 'n_0', attachmentId: 'att_missing' } },
+    })
+    await runtime.grant(grant)
+    await NotesPlugin.apply(ctx, { attachmentsPath })
+    await ready(runtime)
+    expect(await ok<unknown[]>(runtime, 'list', { includeDeleted: true })).toHaveLength(501)
+    const replayed = await ok<{ id: string }>(runtime, 'create', { body: 'another', requestId: 'r1' })
+    expect(replayed.id).toBe('n_0')
+    store.close()
+    await ctx.fiber.dispose()
+  })
+
+  it('migrates a pre-record document into note rows and keeps its receipts', async () => {
+    const legacy = noteFixture({ id: 'legacy', title: '# old', body: '# old\n\nbody', tags: ['old'], createdAt: 3, updatedAt: 4 }, [])
+    const { ctx, runtime, store } = await mount({
+      beforeApply: async (store) => {
+        await seedLegacy(store, {
+          schemaVersion: 2,
+          notes: [legacy],
+          receipts: { r1: 'legacy' },
+          attachmentReceipts: { a1: { noteId: 'legacy', attachmentId: 'att_missing' } },
+        })
+      },
+    })
+    const listed = await ok<Array<{ id: string; title: string }>>(runtime, 'list', {})
+    expect(listed).toHaveLength(1)
+    expect(listed[0]).toMatchObject({ id: 'legacy', title: '# old' })
+    expect(await ok<{ body: string }>(runtime, 'get', { id: 'legacy' })).toMatchObject({ body: '# old\n\nbody' })
+    expect(await ok<{ id: string }>(runtime, 'create', { body: 'replacement', requestId: 'r1' })).toMatchObject({ id: 'legacy' })
+    const gated = store.openForMount('notes')
+    gated.attach(access as never)
+    expect(await gated.documents.get('document')).toBeUndefined()
+    expect(await gated.collections.open('note-meta').get('legacy')).toMatchObject({ value: { id: 'legacy' } })
+    store.close()
+    await ctx.fiber.dispose()
+  })
+
+  it('fails closed on an unsupported pre-record document and keeps it', async () => {
+    for (const document of [
+      { schemaVersion: 1, notes: [] },
+      { schemaVersion: 2, notes: [{ id: 'incomplete' }] },
+      { schemaVersion: 2, notes: 'not a list' },
+    ]) {
+      const { ctx, store, dir } = host()
+      const gated = store.openForMount('notes')
+      gated.attach(access as never)
+      await gated.documents.put('document', document, { schemaVersion: 2 })
+      const repository = new NotesRepository(gated, new AttachmentStore(join(dir, 'attachments')))
+      await expect(repository.load()).rejects.toThrow(/unsupported pre-record document/u)
+      expect(await gated.documents.get('document')).toBeDefined()
+      store.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('migrates once when two loads race', async () => {
+    const { ctx, store, dir } = host()
+    const gated = store.openForMount('notes')
+    gated.attach(access as never)
+    const legacy = noteFixture({ id: 'race', title: 'race', body: 'race', createdAt: 1, updatedAt: 2 }, [])
+    await gated.documents.put('document', { schemaVersion: 2, notes: [legacy] }, { schemaVersion: 2 })
+    const repository = new NotesRepository(gated, new AttachmentStore(join(dir, 'attachments')))
+    await Promise.all([repository.load(), repository.load()])
+    expect(await gated.documents.get('document')).toBeUndefined()
+    expect(await gated.collections.open('note-meta').get('race')).toBeDefined()
+    store.close()
+    await ctx.fiber.dispose()
+  })
+
+  it('fails closed when a pre-record document and note rows coexist', async () => {
+    const { ctx, store, dir } = host()
+    const gated = store.openForMount('notes')
+    gated.attach(access as never)
+    await gated.documents.put('document', { schemaVersion: 2, notes: [] }, { schemaVersion: 2 })
+    await gated.collections.open('note-meta').put('orphan', { id: 'orphan' })
+    const repository = new NotesRepository(gated, new AttachmentStore(join(dir, 'attachments')))
+    await expect(repository.load()).rejects.toThrow(/both exist/u)
+    expect(await gated.documents.get('document')).toBeDefined()
+    store.close()
+    await ctx.fiber.dispose()
+  })
+
+  it('refuses to duplicate a missing or trashed note', async () => {
+    const { ctx, runtime, store } = await mount()
+    const created = await ok<{ id: string }>(runtime, 'create', { body: 'only one' })
+    expect(await call(runtime, 'duplicate', { id: 'n_missing' })).toMatchObject({ status: 'failed', error: { code: 'app.not-found' } })
+    // A trashed note is not a live source: restore it first.
+    await ok(runtime, 'delete', { id: created.id })
+    expect(await call(runtime, 'duplicate', { id: created.id })).toMatchObject({ status: 'failed', error: { code: 'app.not-found' } })
     store.close()
     await ctx.fiber.dispose()
   })
@@ -273,6 +430,7 @@ describe('notes validation and edge paths', () => {
     expect(await call(runtime, 'importNotes', { json: '{"schemaVersion":2}', mode: 'merge' })).toMatchObject({ status: 'failed', error: { code: 'app.invalid-args' } })
     expect(await call(runtime, 'importNotes', { json: '{"schemaVersion":1}', mode: 'merge' })).toMatchObject({ status: 'failed', error: { code: 'app.invalid-args' } })
     expect(await call(runtime, 'importNotes', { json: '{"schemaVersion":1,"notes":[{}]}', mode: 'merge' })).toMatchObject({ status: 'failed', error: { code: 'app.invalid-args' } })
+    expect(await call(runtime, 'importNotes', { json: '{"schemaVersion":2,"notes":[{"id":"n1"}]}', mode: 'merge' })).toMatchObject({ status: 'failed', error: { code: 'app.invalid-args' } })
     const doc = { schemaVersion: 2, notes: [{ id: 'n1', title: 't', body: 'b', tags: [], pinned: false, createdAt: 1, updatedAt: 2, version: 1, attachments: [] }] }
     expect(await call(runtime, 'importNotes', { json: JSON.stringify(doc), mode: 'overwrite' })).toMatchObject({ status: 'success', result: { imported: 1 } })
     expect(await call(runtime, 'importNotes', { json: '{"schemaVersion":1,"notes":[{"id":"n1"}]}', mode: 'merge' })).toMatchObject({ status: 'failed', error: { code: 'app.invalid-args' } })
@@ -823,5 +981,10 @@ describe('notes model summarization and reference resolution', () => {
 
     store.close()
     await ctx.fiber.dispose()
+  })
+
+  it('keeps only the newest request receipts when the record is over its limit', () => {
+    expect(cappedRecord({ a: 1, b: 2, c: 3 }, 2)).toEqual({ b: 2, c: 3 })
+    expect(cappedRecord(undefined, 2)).toEqual({})
   })
 })

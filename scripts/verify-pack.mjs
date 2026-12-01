@@ -14,7 +14,8 @@
  * the user's boot. This gate fails at pack time instead. The negative cases
  * self-prove the checker (genui #13 pattern).
  */
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
+import { promisify } from 'node:util'
 import { npmCacheEnv } from './pnpm-store.mjs'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -23,6 +24,7 @@ import { fileURLToPath } from 'node:url'
 import { packageDirs } from './package-areas.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const execFileAsync = promisify(execFile)
 
 /** Per-tarball size cap, tunable via env; never silently relaxed. */
 const MAX_BYTES = Number(process.env.DSH_PACK_MAX_BYTES ?? 10 * 1024 * 1024)
@@ -82,11 +84,21 @@ function filesEntries(manifest) {
  * @returns the specifiers, as written.
  */
 function relativeImportsOf(source) {
-  return [...source.matchAll(/(?:from\s*|import\s*\(\s*)['"](\.[^'"]+)['"]/gu)].map(match => match[1])
+  // Anchoring on the statement keyword is what separates an import from the
+  // same words inside bundled prose: `console.error("… from ".concat(…))`
+  // does not start a line with `import`/`export`. A specifier is the whole
+  // quoted token, so a legal filename such as `./feat(1).js` survives; the old
+  // token grammar rejected parentheses (and silently skipped side-effect
+  // imports, which it never matched at all). Dynamic concatenation remains out
+  // of scope: the specifier must be one literal.
+  const specifiers = []
+  for (const match of source.matchAll(/^[ \t]*(?:import|export)\b[^;]*?\bfrom\s*['"]([^'"\n]+)['"]/gmu)) specifiers.push(match[1])
+  for (const match of source.matchAll(/^[ \t]*import\s*(?:\(\s*)?['"]([^'"\n]+)['"]/gmu)) specifiers.push(match[1])
+  return specifiers.filter(specifier => specifier.startsWith('.'))
 }
 
 /** Pack one package and run the tarball assertions. */
-function checkPackage(dir) {
+async function checkPackage(dir) {
   const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
   const name = manifest.name
   const problems = []
@@ -96,7 +108,7 @@ function checkPackage(dir) {
     // `pnpm pack` rewrites `workspace:` to the release version and carries the
     // root LICENSE; npm pack does neither. The published form is the pnpm one
     // (the release tarball and `pnpm publish` use it).
-    execFileSync('pnpm', ['pack', '--pack-destination', dest], { cwd: dir, stdio: 'pipe', env: npmCacheEnv(ROOT) })
+    await execFileAsync('pnpm', ['pack', '--pack-destination', dest], { cwd: dir, env: npmCacheEnv(ROOT) })
     const packed = readdirSync(dest).filter(file => file.endsWith('.tgz'))
     if (packed.length !== 1) throw new Error(`expected exactly one tarball, got ${packed.length}`)
     tarball = join(dest, packed[0])
@@ -168,7 +180,7 @@ function checkPackage(dir) {
 }
 
 /** Self-proof: synthetic broken manifests must trip the checker. */
-function runNegativeSelfTests() {
+async function runNegativeSelfTests() {
   const dest = mkdtempSync(join(tmpdir(), 'dsh-pack-selftest-'))
   const cases = [
     ['exports target missing', { exports: { '.': './lib/index.js' }, files: ['lib'] }, [], /exports target "lib\/index\.js" missing/],
@@ -188,7 +200,7 @@ function runNegativeSelfTests() {
         mkdirSync(join(dir, dirname(file)), { recursive: true })
         writeFileSync(join(dir, file), typeof entry === 'string' ? 'export {}' : entry.content)
       }
-      const { problems } = checkPackage(dir)
+      const { problems } = await checkPackage(dir)
       if (!problems.some(p => pattern.test(p))) {
         throw new Error(`negative self-test "${label}" did not trip the checker (got: ${problems.join('; ') || 'no problems'})`)
       }
@@ -200,19 +212,48 @@ function runNegativeSelfTests() {
     mkdirSync(join(relativeDir, 'lib'), { recursive: true })
     writeFileSync(join(relativeDir, 'package.json'), JSON.stringify({ name: 'selftest-relative', version: '0.0.0', exports: {}, files: ['lib'] }))
     writeFileSync(join(relativeDir, 'lib', 'client.js'), 'const id = "apps/home/view/src/client/HomeView.module.css.mjs"\nexport { id }')
-    const relativeResult = checkPackage(relativeDir)
+    const relativeResult = await checkPackage(relativeDir)
     if (relativeResult.problems.some(problem => /build-machine absolute path/u.test(problem))) {
       throw new Error(`positive self-test: a repo-relative apps/home path was flagged as absolute (${relativeResult.problems.join('; ')})`)
     }
-    console.log(`  ✓ ${cases.length} negative self-tests all trip the checker; relative apps/home path is not absolute`)
+    // A bundled library's prose (`from ".concat(...)`) is not an import.
+    const proseDir = join(dest, 'prose-from-concat')
+    mkdirSync(join(proseDir, 'lib'), { recursive: true })
+    writeFileSync(join(proseDir, 'package.json'), JSON.stringify({ name: 'selftest-prose', version: '0.0.0', exports: {}, files: ['lib'] }))
+    writeFileSync(join(proseDir, 'lib', 'client.js'), 'console.error("Error while reading CSS rules from ".concat(sheet.href), e)')
+    const proseResult = await checkPackage(proseDir)
+    if (proseResult.problems.some(problem => /does not ship/u.test(problem))) {
+      throw new Error(`positive self-test: prose containing "from \\".concat(...)" was read as an import (${proseResult.problems.join('; ')})`)
+    }
+    // A side-effect import and a legal parenthesized filename are imports too;
+    // the first must be checked and the others must not be skipped.
+    const sideEffectDir = join(dest, 'side-effect-import')
+    mkdirSync(join(sideEffectDir, 'lib'), { recursive: true })
+    writeFileSync(join(sideEffectDir, 'package.json'), JSON.stringify({ name: 'selftest-side-effect', version: '0.0.0', exports: {}, files: ['lib'] }))
+    writeFileSync(join(sideEffectDir, 'lib', 'index.js'), [
+      "import './present.js'",
+      "import './feat(1).js'",
+      "import './missing.js'",
+      'export {}',
+    ].join('\n'))
+    writeFileSync(join(sideEffectDir, 'lib', 'present.js'), 'export {}')
+    writeFileSync(join(sideEffectDir, 'lib', 'feat(1).js'), 'export {}')
+    const sideEffectResult = await checkPackage(sideEffectDir)
+    if (!sideEffectResult.problems.some(problem => problem.includes('"./missing.js"'))) {
+      throw new Error(`positive self-test: a missing side-effect import was not checked (${sideEffectResult.problems.join('; ') || 'no problems'})`)
+    }
+    if (sideEffectResult.problems.some(problem => /present\.js|feat\(1\)\.js/u.test(problem))) {
+      throw new Error(`positive self-test: shipped side-effect / parenthesized imports were misreported (${sideEffectResult.problems.join('; ')})`)
+    }
+    console.log(`  ✓ ${cases.length} negative self-tests all trip the checker; relative apps/home path is not absolute; bundled prose is not an import; side-effect and parenthesized imports are checked`)
   } finally {
     rmSync(dest, { recursive: true, force: true })
   }
 }
 
-function main() {
+async function main() {
   console.log('verify-pack: packing workspace packages and checking tarballs')
-  runNegativeSelfTests()
+  await runNegativeSelfTests()
   const packages = packageDirs(ROOT).filter((dir) => {
     const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
     return manifest.private !== true
@@ -222,14 +263,23 @@ function main() {
     process.exit(1)
   }
   let failed = 0
-  for (const dir of packages) {
-    const { name, problems } = checkPackage(dir)
-    if (problems.length > 0) {
-      console.error(`  ✘ ${name}:`)
-      for (const problem of problems) console.error(`      ${problem}`)
-      failed++
+  let next = 0
+  const concurrency = Math.max(1, Math.min(Number(process.env.DSH_PACK_CONCURRENCY ?? 4) || 4, packages.length))
+  const worker = async () => {
+    for (;;) {
+      const index = next
+      next += 1
+      const dir = packages[index]
+      if (dir === undefined) return
+      const { name, problems } = await checkPackage(dir)
+      if (problems.length > 0) {
+        console.error(`  ✘ ${name}:`)
+        for (const problem of problems) console.error(`      ${problem}`)
+        failed += 1
+      }
     }
   }
+  await Promise.all(Array.from({ length: concurrency }, worker))
   if (failed > 0) {
     console.error(`verify-pack: ${failed} package(s) failed`)
     process.exit(1)
@@ -237,4 +287,4 @@ function main() {
   console.log(`verify-pack: ${packages.length} tarballs OK`)
 }
 
-main()
+await main()

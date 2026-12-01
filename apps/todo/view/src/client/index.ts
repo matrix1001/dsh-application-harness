@@ -23,7 +23,7 @@ import type { ApplicationView } from '@matrix1001/dsh-application-harness-client
 // Type-only: pulls the locale plugin's Context merge (ctx.locale).
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Todo page copy. */
     'todo': TodoKey

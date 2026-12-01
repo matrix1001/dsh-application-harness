@@ -31,19 +31,24 @@ export interface TimeFormatOptions {
 const FORMATTERS = new Map<string, Intl.DateTimeFormat>()
 
 /** The cached formatter for one style under the given locale/zone. */
-function formatterFor(style: 'local' | 'full', options: TimeFormatOptions): Intl.DateTimeFormat {
+type TimeStyle = 'local' | 'full' | 'time' | 'month-day' | 'year-month-day' | 'medium'
+
+/** The explicit components for one style (dateStyle/timeStyle cannot combine with a zone name). */
+const STYLE_PARTS: Record<TimeStyle, Intl.DateTimeFormatOptions> = {
+  local: { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' },
+  full: { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'short' },
+  time: { hour: '2-digit', minute: '2-digit' },
+  'month-day': { month: 'short', day: 'numeric' },
+  'year-month-day': { year: 'numeric', month: 'short', day: 'numeric' },
+  medium: { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' },
+}
+
+function formatterFor(style: TimeStyle, options: TimeFormatOptions): Intl.DateTimeFormat {
   const key = `${style}\u0000${options.locale ?? ''}\u0000${options.timeZone ?? ''}`
   const cached = FORMATTERS.get(key)
   if (cached !== undefined) return cached
   const created = new Intl.DateTimeFormat(options.locale, {
-    // 显式分量而不是 dateStyle/timeStyle：`timeStyle` 与 `timeZoneName` 不能
-    // 并用，而 `formatFullTimestamp` 的契约（文档与调用方）是「绝对时刻 + 时区名」
-    // ——此前用 timeStyle 的实现从没渲染过时区名，与文档不符（doc-code 一致性
-    // direction=code）。两种样式共用这一份构造，只有分量表不同。
-    year: 'numeric',
-    ...(style === 'local'
-      ? { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }
-      : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'short' }),
+    ...STYLE_PARTS[style],
     hourCycle: 'h23',
     ...(options.timeZone === undefined ? {} : { timeZone: options.timeZone }),
   })
@@ -63,4 +68,24 @@ export function formatLocalDateTime(ts: number, options: TimeFormatOptions = {})
  */
 export function formatFullTimestamp(ts: number, options: TimeFormatOptions = {}): string {
   return formatterFor('full', options).format(ts)
+}
+
+/** The time of day only (`HH:mm`-shaped, locale-ordered). */
+export function formatTimeOfDay(ts: number, options: TimeFormatOptions = {}): string {
+  return formatterFor('time', options).format(ts)
+}
+
+/** The short month/day form used by list timestamps. */
+export function formatMonthDay(ts: number, options: TimeFormatOptions = {}): string {
+  return formatterFor('month-day', options).format(ts)
+}
+
+/** The year-qualified short date used by list timestamps. */
+export function formatYearMonthDay(ts: number, options: TimeFormatOptions = {}): string {
+  return formatterFor('year-month-day', options).format(ts)
+}
+
+/** The medium date + time form used by an editor's "updated at" line. */
+export function formatMediumDateTime(ts: number, options: TimeFormatOptions = {}): string {
+  return formatterFor('medium', options).format(ts)
 }

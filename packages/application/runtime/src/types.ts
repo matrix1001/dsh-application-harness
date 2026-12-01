@@ -301,6 +301,12 @@ export type CallOutcome =
   }
 
 /** The application that changed; the subscription selects data or lifecycle changes. */
+/** One call's user-interaction context: the channel that can carry a confirmation. */
+export type InteractionContext =
+  | { readonly kind: 'session'; readonly sessionId: string; readonly turnId?: string }
+  | { readonly kind: 'page'; readonly clientId: string; readonly pageId: string }
+  | { readonly kind: 'none' }
+
 export interface AppChangeNotice {
   readonly appId: AppId
 }

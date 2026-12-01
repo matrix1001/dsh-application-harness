@@ -16,13 +16,13 @@
  * answers are the shell's commands, whose real results the page re-reads.
  * @module @matrix1001/dsh-application-harness-client-applications/client/ManagementPage
  */
-import { createElement, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { createElement, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import {
-  Button, IconChevronLeftOutlineRegular, IconChevronRightOutlineRegular, IconGlobeOutlineRegular, Modal, Tooltip,
+  Button, IconChevronLeftOutlineRegular, IconChevronRightOutlineRegular, IconGlobeOutlineRegular, Tooltip,
 } from '@matrix1001/dsh-application-harness-client-chrome'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
-import type { AppDataBackup, AppDataExport, AppDataImportPreview, AppDataImportResult, AppDataInfo, AppDataPruneResult, AppDataRestorePreview, AppDataRestoreResult, AppInfo, Caller, ConfirmationDecision, DelegationInfo, OperationPolicy, TaskState } from '@matrix1001/dsh-application-harness-host-bridge/client'
+import type { AppDataExport, AppDataImportPreview, AppDataImportResult, AppDataInfo, AppDataPruneResult, AppDataRestorePreview, AppDataRestoreResult, AppInfo, Caller, ConfirmationDecision, DelegationInfo, OperationPolicy, TaskState } from '@matrix1001/dsh-application-harness-host-bridge/client'
 import type {
   ApplicationSettingsProps, ApplicationView, ApplicationViewProps, ManageRequest, ManageTab,
 } from './contract.ts'
@@ -32,14 +32,19 @@ import { StatusControl } from './StatusControl.tsx'
 import { AppIcon } from './AppIcon.tsx'
 import { StatusBadge } from './StatusBadge.tsx'
 import { reasonLabel } from './reason.ts'
-import { formatBytes } from './format.ts'
-import { RUNTIME_KEYS, confirmationSentence, describeNeed, displayDescription, displayName,
+import { confirmationSentence, describeNeed, displayDescription, displayName,
   hasPage, hasSettings, historyInto, statusOf, statusView, type NeedDescription } from './model.ts'
 import { ConfirmationsList, HistoryList, NeedsList, PoliciesList, ProcessList } from './Lists.tsx'
-import { GenericCallForm } from './GenericCallForm.tsx'
 import { NETWORK_SETTING_SCROLL_KEY, manageScrollKey, type ManageScrollMemory } from './manage.ts'
 import { NETWORK_PROXY_INPUT_ID, NetworkSettings, type NetworkProxySection } from './NetworkSettings.tsx'
+import { AreaSettings, type AreaSettingsRemote } from './AreaSettings.tsx'
 import { useSurfaceScroll } from './surface-scroll.ts'
+import { FailureNote } from './ManagementFailureNote.tsx'
+import { ManagementDataTab } from './ManagementDataTab.tsx'
+import { ManagementDeveloperTab } from './ManagementDeveloperTab.tsx'
+import type { InfoSection } from './ManagementInfoTypes.ts'
+import { ManagementModelTab } from './ManagementModelTab.tsx'
+import { ManagementStatusTab } from './ManagementStatusTab.tsx'
 import type { ApplicationsKey } from './locales.ts'
 import css from './ApplicationsArea.module.css'
 import listCss from './ApplicationsLists.module.css'
@@ -68,11 +73,6 @@ const PANEL_ID = 'applications-manage-panel'
 /** One area tab's element id (the tab/panel pair a screen reader reads together). */
 function areaTabId(appId: string, area: ManageTab): string {
   return `applications-manage-${appId}-${area}`
-}
-
-/** One idempotency key per committed import/restore. */
-function newRequestId(): string {
-  return globalThis.crypto?.randomUUID?.() ?? `req-${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
 /** The order one attention-needing application sorts at (lower first). */
@@ -107,6 +107,8 @@ export interface ManagementPageProps {
   readonly onOpenApp: (appId: string) => void
   /** The application network proxy form; undefined when the platform settings client is not mounted. */
   readonly networkProxy: () => ConfigForm<NetworkProxySection> | undefined
+  /** The area-level settings host commands. */
+  readonly areaSettings: AreaSettingsRemote
   /** The props one application's settings page is rendered with. */
   readonly settingsProps: (appId: string) => ApplicationSettingsProps
   /** The props one application's page is rendered with (the debug form uses its call pair). */
@@ -118,6 +120,8 @@ export interface ManagementPageProps {
   readonly loadTasks: () => void
   /** Read one application's unified-store data facts. */
   readonly loadDataInfo: (appId: string) => Promise<AppDataInfo>
+  /** Rebuild the unified store file and reclaim free pages (whole-database maintenance). */
+  readonly compactData?: () => Promise<{ byteSize?: number }>
   /** Preview restoring one application from a whole-database backup. */
   readonly restorePreview: (appId: string, backupPath: string) => Promise<AppDataRestorePreview>
   /** Restore one application from a backup. */
@@ -161,7 +165,7 @@ export interface ManagementPageProps {
 }
 
 /** What the page shows when a row is selected from the list. */
-type QueueKind = 'confirmations' | 'running'
+type QueueKind = 'confirmations' | 'running' | 'delegations'
 
 /**
  * Render the management page.
@@ -174,6 +178,20 @@ export function ManagementPage(props: ManagementPageProps): ReactNode {
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState<'order' | 'name' | 'status'>('order')
   const [queue, setQueue] = useState<QueueKind>()
+  const [delegationRows, setDelegationRows] = useState<readonly DelegationInfo[]>([])
+  const [delegationsReading, setDelegationsReading] = useState(false)
+  const [delegationsFailed, setDelegationsFailed] = useState(false)
+  const loadDelegations = useCallback((): void => {
+    setDelegationsReading(true)
+    setDelegationsFailed(false)
+    void props.delegations().then((rows) => {
+      setDelegationRows(rows)
+      setDelegationsReading(false)
+    }).catch(() => {
+      setDelegationsFailed(true)
+      setDelegationsReading(false)
+    })
+  }, [props.delegations])
   const [developerOpen, setDeveloperOpen] = useState(request.focus === 'debug')
   const [healthRun, setHealthRun] = useState<{ readonly appId: string; readonly failed: boolean }>()
   const searchRef = useRef<HTMLInputElement>(null)
@@ -182,26 +200,32 @@ export function ManagementPage(props: ManagementPageProps): ReactNode {
   const opened = useRef(false)
 
   const runningTasks = state.tasks.filter(task => task.state === 'running' || task.state === 'cancelling')
+  const delegationNeeds = delegationRows.filter(record => record.status === 'needs-person')
   const counts = {
     confirmations: state.confirmations.length,
     running: state.runningCalls.length + runningTasks.length,
+    delegations: delegationNeeds.length,
   }
   // A failed queue read is itself a reason to open the queue: its retry lives there.
   const attention = {
     confirmations: state.confirmationsFailed,
     running: state.tasksFailed,
+    delegations: delegationsFailed,
   }
 
   // A queue that empties while it is open must not keep an empty page.
   useEffect(() => {
     if (queue === 'confirmations' && counts.confirmations === 0 && !attention.confirmations) setQueue(undefined)
     if (queue === 'running' && counts.running === 0 && !attention.running) setQueue(undefined)
-  }, [queue, counts.confirmations, counts.running, attention.confirmations, attention.running])
+    if (queue === 'delegations' && counts.delegations === 0 && !attention.delegations && !delegationsReading) setQueue(undefined)
+  }, [queue, counts.confirmations, counts.running, counts.delegations, attention.confirmations, attention.running, attention.delegations, delegationsReading])
 
   // The page reads the cross-application queues and the chosen application's
   // detail facts; every read is the shell's own command.
   useEffect(() => { props.loadConfirmations() }, [props.loadConfirmations])
   useEffect(() => { props.loadTasks() }, [props.loadTasks])
+  useEffect(() => { loadDelegations() }, [loadDelegations])
+  useEffect(() => { if (request.focus === 'delegations') setQueue('delegations') }, [request.focus])
 
   const networkForm = props.networkProxy()
   const setting = request.setting
@@ -320,7 +344,7 @@ export function ManagementPage(props: ManagementPageProps): ReactNode {
     }).catch(() => { setHealthRun({ appId, failed: true }) })
   }
   const currentName = currentApp === undefined ? undefined : displayName(currentApp, currentView)
-  const headerSubject = setting === 'network' ? t('manage.network') : currentName
+  const headerSubject = setting === 'area' ? t('manage.area') : currentName
 
   return (
     <section
@@ -372,7 +396,7 @@ export function ManagementPage(props: ManagementPageProps): ReactNode {
           onSelect={selectApp}
           onQueue={selectQueue}
           setting={setting}
-          onSetting={() => { setQueue(undefined); props.onNavigate({ setting: 'network' }) }}
+          onSetting={() => { setQueue(undefined); props.onNavigate({ setting: 'area' }) }}
           searchRef={searchRef}
           scroll={props.scroll}
           t={t}
@@ -382,6 +406,7 @@ export function ManagementPage(props: ManagementPageProps): ReactNode {
             {setting !== undefined ? (
               <ManageNetworkSetting
                 form={networkForm}
+                areaSettings={props.areaSettings}
                 narrow={narrow}
                 onBackToList={backToList}
                 backRef={backRef}
@@ -395,6 +420,10 @@ export function ManagementPage(props: ManagementPageProps): ReactNode {
                 narrow={narrow}
                 onBackToList={backToList}
                 backRef={backRef}
+                delegationRows={delegationNeeds}
+                delegationsReading={delegationsReading}
+                delegationsFailed={delegationsFailed}
+                loadDelegations={loadDelegations}
               />
             ) : selected !== undefined ? (
               <ManageDetail
@@ -442,15 +471,15 @@ function ManageAppList({
   readonly selectedId: string | undefined
   readonly currentId: string | undefined
   readonly queue: QueueKind | undefined
-  readonly counts: { readonly confirmations: number; readonly running: number }
-  readonly attention: { readonly confirmations: boolean; readonly running: boolean }
+  readonly counts: { readonly confirmations: number; readonly running: number; readonly delegations: number }
+  readonly attention: { readonly confirmations: boolean; readonly running: boolean; readonly delegations: boolean }
   /** Which area-level settings page the list's fixed entry currently shows. */
-  readonly setting: 'network' | undefined
+  readonly setting: 'area' | undefined
   /** Open the area-level settings page. */
   readonly onSetting: () => void
   readonly onSelect: (appId: string) => void
   readonly onQueue: (kind: QueueKind) => void
-  readonly searchRef: RefObject<HTMLInputElement>
+  readonly searchRef: RefObject<HTMLInputElement | null>
   readonly scroll: ManageScrollMemory
   readonly t: TranslateNS<'applications'>
 }): ReactNode {
@@ -508,6 +537,18 @@ function ManageAppList({
             <span className={css.manageQueueCount}>{counts.running}</span>
           </button>
         )}
+        {(counts.delegations > 0 || attention.delegations) && (
+          <button
+            type="button"
+            className={css.manageQueueEntry}
+            data-manage-queue="delegations"
+            aria-pressed={queue === 'delegations'}
+            onClick={() => { onQueue('delegations') }}
+          >
+            <span>{t('manage.delegations')}</span>
+            <span className={css.manageQueueCount}>{counts.delegations}</span>
+          </button>
+        )}
         <p className={listCss.sectionTitle} data-manage-list-title>{t('manage.apps', { count: String(total) })}</p>
         {loading
           ? <p className={listCss.hint} data-manage-loading>{t('loading')}</p>
@@ -550,12 +591,12 @@ function ManageAppList({
         <button
           type="button"
           className={css.manageListSetting}
-          data-manage-setting="network"
-          aria-current={setting === 'network' ? 'true' : undefined}
+          data-manage-setting="area"
+          aria-current={setting === 'area' ? 'true' : undefined}
           onClick={onSetting}
         >
           <IconGlobeOutlineRegular size={16} />
-          <span>{t('manage.network')}</span>
+          <span>{t('manage.area')}</span>
         </button>
       </div>
     </aside>
@@ -567,12 +608,37 @@ function ManageQueue(props: ManagementPageProps & {
   readonly kind: QueueKind
   readonly narrow: boolean
   readonly onBackToList: () => void
-  readonly backRef: RefObject<HTMLButtonElement>
+  readonly backRef: RefObject<HTMLButtonElement | null>
+  readonly delegationRows: readonly DelegationInfo[]
+  readonly delegationsReading: boolean
+  readonly delegationsFailed: boolean
+  readonly loadDelegations: () => void
 }): ReactNode {
   const { kind, state, views, answer, cancelConfirmation, viewProps, loadTasks, loadConfirmations, scroll, narrow, onBackToList, backRef, t } = props
   const body = useRef<HTMLDivElement>(null)
   useSurfaceScroll(body, { key: `queue:${kind}`, ready: true, memory: scroll })
   const runningTasks = state.tasks.filter(task => task.state === 'running' || task.state === 'cancelling')
+  const [delegationBusy, setDelegationBusy] = useState<string>()
+  const [delegationError, setDelegationError] = useState<string>()
+  const openDelegation = async (id: string): Promise<void> => {
+    setDelegationBusy(id)
+    setDelegationError(undefined)
+    const ok = await props.openDelegation(id)
+    if (!ok) setDelegationError(t('delegations.failed'))
+    setDelegationBusy(undefined)
+  }
+  const endDelegation = async (id: string): Promise<void> => {
+    setDelegationBusy(id)
+    setDelegationError(undefined)
+    try {
+      await props.cancelDelegation(id)
+      props.loadDelegations()
+    } catch {
+      setDelegationError(t('delegations.failed'))
+    } finally {
+      setDelegationBusy(undefined)
+    }
+  }
   return (
     <section className={css.manageQueue} data-manage-queue-view={kind}>
       <header className={css.manageQueueHead}>
@@ -581,7 +647,7 @@ function ManageQueue(props: ManagementPageProps & {
             <IconChevronLeftOutlineRegular size={14} /> {t('manage.backToList')}
           </button>
         )}
-        <h2 className={css.manageQueueTitle}>{kind === 'confirmations' ? t('manage.queue.confirmations') : t('manage.queue.running')}</h2>
+        <h2 className={css.manageQueueTitle}>{kind === 'confirmations' ? t('manage.queue.confirmations') : kind === 'running' ? t('manage.queue.running') : t('manage.queue.delegations')}</h2>
       </header>
       <div className={css.manageQueueBody} ref={body} data-manage-queue-body>
         {kind === 'confirmations' && (
@@ -641,6 +707,41 @@ function ManageQueue(props: ManagementPageProps & {
             </section>
           </>
         )}
+        {kind === 'delegations' && (
+          <section className={css.manageSection} data-manage-delegations>
+            {props.delegationsFailed && (
+              <button type="button" className={css.debugToggle} data-manage-delegations-retry onClick={props.loadDelegations}>{t('reads.retry')}</button>
+            )}
+            {props.delegationsReading && <p className={css.caption} data-manage-delegations-reading>{t('reads.loading')}</p>}
+            {delegationError !== undefined && <p className={css.needError} role="alert" data-manage-delegations-error>{delegationError}</p>}
+            {props.delegationRows.length === 0
+              ? <p className={listCss.hint} data-manage-delegations-empty>{t('delegations.empty')}</p>
+              : (
+                <ul className={listCss.records}>
+                  {props.delegationRows.map((record) => {
+                    const app = state.apps?.find(candidate => candidate.id === record.appId)
+                    const name = app === undefined ? record.appId : displayName(app, views.get(app.id))
+                    const question = record.latestReport?.question ?? record.latestReport?.summary ?? record.title
+                    const busy = delegationBusy === record.id
+                    return (
+                      <li key={record.id} className={listCss.record} data-manage-delegation={record.id}>
+                        <p className={listCss.recordMessage}>{name} · {record.title}</p>
+                        <p className={listCss.recordMessage} data-manage-delegation-question>{t('delegations.question', { question })}</p>
+                        <div className={listCss.actions}>
+                          <Button type="button" size="sm" disabled={busy} data-manage-delegation-open onClick={() => { void openDelegation(record.id) }}>
+                            {t('delegations.openSession')}
+                          </Button>
+                          <Button type="button" size="sm" disabled={busy} data-manage-delegation-end onClick={() => { void endDelegation(record.id) }}>
+                            {t('delegations.end')}
+                          </Button>
+                        </div>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+          </section>
+        )}
       </div>
     </section>
   )
@@ -649,16 +750,17 @@ function ManageQueue(props: ManagementPageProps & {
 /** The area-level settings page: the application network proxy. */
 function ManageNetworkSetting(props: {
   readonly form: ConfigForm<NetworkProxySection> | undefined
+  readonly areaSettings: AreaSettingsRemote
   readonly narrow: boolean
   readonly onBackToList: () => void
-  readonly backRef: RefObject<HTMLButtonElement>
+  readonly backRef: RefObject<HTMLButtonElement | null>
   readonly scroll: ManageScrollMemory
   readonly t: TranslateNS<'applications'>
 }): ReactNode {
   const body = useRef<HTMLDivElement>(null)
   useSurfaceScroll(body, { key: NETWORK_SETTING_SCROLL_KEY, ready: true, memory: props.scroll })
   return (
-    <section className={css.manageDetail} data-manage-setting-detail="network">
+    <section className={css.manageDetail} data-manage-setting-detail="area">
       {props.narrow && (
         <div className={css.manageBackRow}>
           <button type="button" className={css.manageBack} data-manage-back ref={props.backRef} onClick={props.onBackToList}>
@@ -669,12 +771,13 @@ function ManageNetworkSetting(props: {
       <div className={css.manageDetailHead}>
         <span className={css.manageSettingIcon} aria-hidden="true"><IconGlobeOutlineRegular size={24} /></span>
         <div className={css.manageDetailMain}>
-          <h2 className={css.manageDetailTitle} data-manage-setting-title>{props.t('manage.network')}</h2>
-          <p className={css.manageDetailDesc}>{props.t('manage.networkDesc')}</p>
+          <h2 className={css.manageDetailTitle} data-manage-setting-title>{props.t('manage.area')}</h2>
+          <p className={css.manageDetailDesc}>{props.t('manage.areaDesc')}</p>
         </div>
       </div>
       <div className={css.manageSettingBody} ref={body} data-manage-setting-body>
         <NetworkSettings form={props.form} t={props.t} />
+        <AreaSettings remote={props.areaSettings} t={props.t} />
       </div>
     </section>
   )
@@ -696,7 +799,7 @@ function ManageDetail(props: ManagementPageProps & {
   readonly onOpenApp: (appId: string) => void
   readonly healthRun: { readonly appId: string; readonly failed: boolean } | undefined
   readonly runHealthCheck: (appId: string) => void
-  readonly backRef: RefObject<HTMLButtonElement>
+  readonly backRef: RefObject<HTMLButtonElement | null>
 }): ReactNode {
   const {
     app, view, area, areas, current, focus, developerOpen, onDeveloperToggle, narrow, onBackToList,
@@ -803,18 +906,23 @@ function ManageDetail(props: ManagementPageProps & {
         id={PANEL_ID}
         aria-labelledby={areaTabId(app.id, area)}
       >
-        {area === 'status' && (
+        <div data-manage-area="status" hidden={area !== 'status'}>
           <StatusArea
             {...props}
             app={app}
             view={view}
+            active={area === 'status'}
             developerOpen={developerOpen}
             onDeveloperToggle={onDeveloperToggle}
             t={t}
           />
-        )}
-        {area === 'permissions' && <PermissionsArea {...props} app={app} view={view} t={t} />}
-        {area === 'data' && <DataArea {...props} app={app} view={view} focus={focus} t={t} />}
+        </div>
+        <div data-manage-area="permissions" hidden={area !== 'permissions'}>
+          <PermissionsArea {...props} app={app} view={view} active={area === 'permissions'} t={t} />
+        </div>
+        <div data-manage-area="data" hidden={area !== 'data'}>
+          <DataArea {...props} app={app} view={view} active={area === 'data'} focus={focus} t={t} />
+        </div>
         {view?.Settings !== undefined && (
           <div className={css.settingsHost} data-manage-settings style={{ display: area === 'settings' ? 'flex' : 'none' }}>
             {createElement(view.Settings, { ...settingsProps(app.id), key: app.id })}
@@ -826,35 +934,16 @@ function ManageDetail(props: ManagementPageProps & {
 }
 
 /** Status and version: facts, activation and the developer's folded declarations. */
-/** One local action failure: localized headline, raw wire detail behind a disclosure. */
-function FailureNote({ title, detail, detailLabel, action, ...rest }: {
-  readonly title: string
-  readonly detail: string
-  readonly detailLabel: string
-  readonly action?: ReactNode
-  readonly [dataAttr: `data-${string}`]: unknown
-}): ReactNode {
-  return (
-    <div className={css.failureNote} role="alert" {...rest}>
-      <span className={css.failureNoteTitle}>{title}</span>
-      {action}
-      {detail !== title && <details className={css.failureNoteDetail}>
-        <summary>{detailLabel}</summary>
-        <span>{detail}</span>
-      </details>}
-    </div>
-  )
-}
-
 function StatusArea(props: ManagementPageProps & {
   readonly app: AppInfo
   readonly view: ApplicationView | undefined
+  readonly active: boolean
   readonly developerOpen: boolean
   readonly onDeveloperToggle: (open: boolean) => void
 }): ReactNode {
   return (
     <>
-      <InfoTab {...props} section="status" />
+      <InfoTab {...props} section="status" active={props.active} />
       <details
         className={css.manageDeveloper}
         data-manage-developer
@@ -869,12 +958,16 @@ function StatusArea(props: ManagementPageProps & {
 }
 
 /** Permissions and connections: needs, policies, model and delegations. */
-function PermissionsArea(props: ManagementPageProps & { readonly app: AppInfo; readonly view: ApplicationView | undefined }): ReactNode {
+function PermissionsArea(props: ManagementPageProps & {
+  readonly app: AppInfo
+  readonly view: ApplicationView | undefined
+  readonly active: boolean
+}): ReactNode {
   const { app, view } = props
   return (
     <>
       <PermissionsTab {...props} app={app} />
-      <InfoTab {...props} app={app} view={view} section="model" />
+      <InfoTab {...props} app={app} view={view} section="model" active={props.active} />
       <DelegationsTab {...props} app={app} />
     </>
   )
@@ -884,11 +977,12 @@ function PermissionsArea(props: ManagementPageProps & { readonly app: AppInfo; r
 function DataArea(props: ManagementPageProps & {
   readonly app: AppInfo
   readonly view: ApplicationView | undefined
+  readonly active: boolean
   readonly focus: ManageRequest['focus']
 }): ReactNode {
   return (
     <>
-      <InfoTab {...props} section="data" />
+      <InfoTab {...props} section="data" active={props.active} />
       <TasksTab state={props.state} app={props.app} viewProps={props.viewProps} loadTasks={props.loadTasks} t={props.t} />
       <HistoryTab {...props} app={props.app} />
     </>
@@ -1180,753 +1274,19 @@ function TasksTab({ state, app, viewProps, loadTasks, t }: {
   )
 }
 
-/** Download one JSON answer without a server route. */
-function downloadJson(fileName: string, json: string): void {
-  const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }))
-  try {
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = fileName
-    anchor.click()
-  } finally {
-    URL.revokeObjectURL(url)
-  }
-}
-
-/** 信息: identity, state, declared operations, and the explicit debug surface. */
+/** 信息: dispatches the four independently owned detail sections. */
 function InfoTab(props: ManagementPageProps & {
   readonly app: AppInfo
   readonly view: ApplicationView | undefined
-  readonly section: 'status' | 'model' | 'data' | 'developer'
+  readonly section: InfoSection
+  readonly active?: boolean
 }): ReactNode {
-  const { app, view, viewProps, t, section } = props
-  const [activationBusy, setActivationBusy] = useState(false)
-  const [activationError, setActivationError] = useState<string>()
-  const [modelProvider, setModelProvider] = useState(app.model?.provider ?? '')
-  const [modelName, setModelName] = useState(app.model?.model ?? '')
-  const [modelBusy, setModelBusy] = useState(false)
-  const [modelError, setModelError] = useState<string>()
-  const [catalog, setCatalog] = useState<import('@matrix1001/dsh-application-harness-host-bridge/client').ModelCatalog>()
-  const [usage, setUsage] = useState<import('@matrix1001/dsh-application-harness-host-bridge/client').ModelUsageSummary>()
-  const [limits, setLimits] = useState<import('@matrix1001/dsh-application-harness-host-bridge/client').ModelLimits>()
-  const [limitsBusy, setLimitsBusy] = useState(false)
-  const [limitsError, setLimitsError] = useState<string>()
-  const [debugOpen, setDebugOpen] = useState(false)
-  const [data, setData] = useState<AppDataInfo>()
-  const [dataError, setDataError] = useState<string>()
-  const [importText, setImportText] = useState<string>()
-  const [importPreview, setImportPreview] = useState<AppDataImportPreview>()
-  const [importResult, setImportResult] = useState<AppDataImportResult>()
-  // The import is one sequence — reading → preview → committing — and the
-  // controls show exactly the phase it is in. Without this, a slow confirm
-  // stayed clickable with a fresh request id on every click, so the second
-  // click could commit against a spent plan and paint success, error and a new
-  // preview at once.
-  const [importPhase, setImportPhase] = useState<'idle' | 'reading' | 'preview' | 'committing'>('idle')
-  const [importFileName, setImportFileName] = useState<string>()
-  const [importRequestId, setImportRequestId] = useState<string>()
-  /** The file/preview generation: a response for an older file never paints. */
-  const [dataConfirm, setDataConfirm] = useState<'restore' | 'import' | 'prune'>()
-  const [pruned, setPruned] = useState<number>()
-  const [restoreSource, setRestoreSource] = useState<AppDataBackup>()
-  const [restorePreview, setRestorePreview] = useState<AppDataRestorePreview>()
-  const [restoreResult, setRestoreResult] = useState<AppDataRestoreResult>()
-  const [restoreBusy, setRestoreBusy] = useState(false)
-  const [restoreError, setRestoreError] = useState<string>()
-  useEffect(() => {
-    if (section !== 'data') return undefined
-    let cancelled = false
-    setData(undefined)
-    setDataError(undefined)
-    void props.loadDataInfo(app.id).then((value) => { if (!cancelled) setData(value) }).catch((cause: unknown) => {
-      if (!cancelled) setDataError(cause instanceof Error ? cause.message : String(cause))
-    })
-    return () => { cancelled = true }
-  }, [app.id, section, props.loadDataInfo])
-  useEffect(() => {
-    if (section !== 'model') return undefined
-    let cancelled = false
-    void props.loadModelCatalog().then((value) => { if (!cancelled) setCatalog(value) }).catch(() => {})
-    return () => { cancelled = true }
-  }, [section, props.loadModelCatalog])
-  useEffect(() => {
-    if (section !== 'model') return undefined
-    let cancelled = false
-    void props.loadModelUsage(app.id).then((value) => { if (!cancelled) setUsage(value) }).catch(() => {})
-    return () => { cancelled = true }
-  }, [app.id, section, props.loadModelUsage])
-  useEffect(() => {
-    if (section !== 'model') return undefined
-    let cancelled = false
-    void props.loadModelLimits(app.id).then((value) => { if (!cancelled) setLimits(value) }).catch(() => {})
-    return () => { cancelled = true }
-  }, [app.id, section, props.loadModelLimits])
-  const pageProps = viewProps(app.id)
-  const exportData = (): void => {
-    void props.exportData(app.id).then((value) => { downloadJson(value.fileName, value.json) }).catch((cause: unknown) => {
-      setDataError(cause instanceof Error ? cause.message : String(cause))
-    })
-  }
-  const reloadData = (): void => {
-    void props.loadDataInfo(app.id).then((value) => { setData(value) }).catch((cause: unknown) => {
-      setDataError(cause instanceof Error ? cause.message : String(cause))
-    })
-  }
-  /** Abandon the current file/preview (a stale in-flight read is ignored). */
-  const resetImport = (): void => {
-    setImportPhase('idle')
-    setImportFileName(undefined)
-    setImportText(undefined)
-    setImportPreview(undefined)
-    setImportRequestId(undefined)
-  }
-
-  const chooseImport = (file: File | undefined): void => {
-    if (file === undefined) return
-    setImportResult(undefined)
-    setImportPreview(undefined)
-    setImportText(undefined)
-    setImportRequestId(undefined)
-    setImportFileName(file.name)
-    setImportPhase('reading')
-    setDataError(undefined)
-    void (async () => {
-      try {
-        const text = await file.text()
-        setImportText(text)
-        const preview = await props.previewDataImport(app.id, text)
-        setImportPreview(preview)
-        // The request id belongs to THIS preview/plan: a retry of the same
-        // confirm reuses it, and a new file mints its own.
-        setImportRequestId(newRequestId())
-        setImportPhase('preview')
-      } catch (cause: unknown) {
-        setImportPhase('idle')
-        setDataError(cause instanceof Error ? cause.message : String(cause))
-      }
-    })()
-  }
-
-  const cancelImport = (): void => {
-    resetImport()
-    setDataError(undefined)
-  }
-
-  /**
-   * Commit the previewed import. The commit carries the preview's one-shot plan
-   * and the request id minted with that preview: without them the host has no
-   * baseline to compare, so a write that landed after the preview would be
-   * silently overwritten (the import path used to drop both while restore
-   * passed them). One confirm at a time — a second click while the commit runs
-   * is ignored (and the control is disabled), so success, error and a fresh
-   * preview can never describe the same action at once. A refusal spends the
-   * plan, so the preview is re-read instead of retrying a dead token.
-   */
-  const confirmImport = (preview: AppDataImportPreview, text: string): void => {
-    const planId = preview.planId
-    const requestId = importRequestId ?? newRequestId()
-    setImportPhase('committing')
-    setDataError(undefined)
-    void props.importData(app.id, planId, requestId).then((result) => {
-      setImportResult(result)
-      setImportPreview(undefined)
-      setImportText(undefined)
-      setImportRequestId(undefined)
-      setImportFileName(undefined)
-      setImportPhase('idle')
-      reloadData()
-    }).catch((cause: unknown) => {
-      setDataError(cause instanceof Error ? cause.message : String(cause))
-      // The plan was spent (or its base moved): show the CURRENT diff so the
-      // user can compare and confirm again, rather than retry a stale token.
-      void props.previewDataImport(app.id, text).then((preview) => {
-        setImportPreview(preview)
-        setImportRequestId(newRequestId())
-        setImportPhase('preview')
-      }).catch(() => {
-        setImportPreview(undefined)
-        setImportText(undefined)
-        setImportRequestId(undefined)
-        setImportPhase('idle')
-      })
-    })
-  }
-  const retryReload = (): void => {
-    /* v8 ignore next -- the retry control renders only when the prop is set */
-    if (props.reloadImportedData === undefined) return
-    void props.reloadImportedData(app.id).then(() => {
-      // The application is callable again and its cache now holds the imported
-      // document; clear the failed-import/restore notice and re-read the data facts.
-      setImportResult(undefined)
-      setRestoreResult(undefined)
-      setDataError(undefined)
-      reloadData()
-    }).catch((cause: unknown) => {
-      setDataError(cause instanceof Error ? cause.message : String(cause))
-    })
-  }
-  const startRestore = (backup: AppDataBackup): void => {
-    setRestoreSource(backup)
-    setRestorePreview(undefined)
-    setRestoreResult(undefined)
-    setRestoreError(undefined)
-    setRestoreBusy(true)
-    void props.restorePreview(app.id, backup.path).then((preview) => {
-      setRestorePreview(preview)
-    }).catch((cause: unknown) => {
-      setRestoreError(cause instanceof Error ? cause.message : String(cause))
-    }).finally(() => { setRestoreBusy(false) })
-  }
-  const confirmRestore = (): void => {
-    /* v8 ignore next -- the confirm control renders only after a preview */
-    if (restorePreview === undefined) return
-    setRestoreBusy(true)
-    setRestoreError(undefined)
-    void props.restoreData(app.id, restorePreview.planId, newRequestId()).then((result) => {
-      setRestoreResult(result)
-      setRestorePreview(undefined)
-      setRestoreSource(undefined)
-      reloadData()
-    }).catch((cause: unknown) => {
-      setRestoreError(cause instanceof Error ? cause.message : String(cause))
-    }).finally(() => { setRestoreBusy(false) })
-  }
-  const cancelRestore = (): void => {
-    setRestoreSource(undefined)
-    setRestorePreview(undefined)
-    setRestoreError(undefined)
-  }
-  const pruneBackups = (): void => {
-    /* v8 ignore next -- the prune control renders only when the prop is set */
-    if (props.pruneBackups === undefined) return
-    void props.pruneBackups(5).then((result) => {
-      setPruned(result.removed)
-      setDataError(undefined)
-      reloadData()
-    }).catch((cause: unknown) => {
-      setDataError(cause instanceof Error ? cause.message : String(cause))
-    })
-  }
-  const tokenTotal = usage === undefined || (usage.inputTokens === undefined && usage.outputTokens === undefined)
-    ? undefined
-    : (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0)
-  const rows: readonly { readonly key: ApplicationsKey; readonly value: string }[] = [
-    { key: 'info.id', value: app.id },
-    { key: 'info.version', value: app.version },
-    { key: 'info.runtime', value: t(RUNTIME_KEYS[app.runtime]) },
-    ...(app.health === undefined ? [] : [{ key: 'info.health' as const, value: t(app.health === 'ok' ? 'health.ok' : 'health.degraded') }]),
-    { key: 'info.activation', value: t(app.activation === 'enabled' ? 'activation.enabled' : 'activation.disabled') },
-    ...(app.reason === undefined ? [] : [{ key: 'info.reason' as const, value: reasonLabel(app.reason, t) }]),
-  ]
-  const namespaceData = app.data === undefined || app.data.kind === 'unified'
-  // A health-failed instance is stopped while the user's activation stays
-  // enabled: an explicit enable is the recovery action, so that is what the
-  // control offers (the platform itself never restarts it).
-  const healthFailed = app.reason === 'platform.health-failed'
-  const activationLabel = healthFailed && app.activation === 'enabled'
-    ? t('activation.enable')
-    : app.activation === 'enabled' ? t('activation.disable') : t('activation.enable')
   return (
     <section className={css.manageSection} data-manage-info>
-      {(section === 'status' || section === 'model') && (<>
-      {section === 'status' && (<>
-      <dl className={css.infoRows}>
-        {rows.map(row => (
-          <div key={row.key} className={css.infoRow}>
-            <dt>{t(row.key)}</dt>
-            <dd>{row.value}</dd>
-          </div>
-        ))}
-      </dl>
-      <div className={css.infoActivation} data-manage-activation data-activation={app.activation}>
-        <Button
-          size="sm"
-          variant={app.activation === 'enabled' && !healthFailed ? 'outline' : 'primary'}
-          disabled={activationBusy}
-          onClick={() => {
-            setActivationBusy(true)
-            setActivationError(undefined)
-            // An explicit enable of a health-failed instance is its restart:
-            // the runtime keeps the user setting and this command starts it.
-            const next = healthFailed && app.activation === 'enabled'
-              ? 'enabled'
-              : app.activation === 'enabled' ? 'disabled' : 'enabled'
-            void props.setActivation(app.id, next).then((ok) => {
-              if (!ok) setActivationError(t('activation.failed'))
-            }).finally(() => { setActivationBusy(false) })
-          }}
-        >
-          {activationLabel}
-        </Button>
-      </div>
-      {activationError === undefined ? null : <FailureNote title={t('info.activationFailed')} detail={activationError} detailLabel={t('manage.diagnostic')} data-manage-activation-error />}
-      </>)}
-      {section === 'model' && (<>
-      <section data-manage-model>
-        <p className={listCss.sectionTitle}>{t('model.title')}</p>
-        <p className={css.caption}>{t('model.hint')}</p>
-        <div className={css.infoRow}>
-          <span>{t('model.provider')}</span>
-          {catalog !== undefined && catalog.providers.length > 0 ? (
-            <select data-model-provider aria-label={t('model.provider')} value={modelProvider} onChange={(event) => {
-              const provider = event.target.value
-              setModelProvider(provider)
-              setModelName(catalog.providers.find(entry => entry.id === provider)?.models[0]?.id ?? '')
-            }}>
-              <option value="">{t('model.followDefault')}</option>
-              {catalog.providers.map(provider => <option key={provider.id} value={provider.id}>{provider.name}</option>)}
-            </select>
-          ) : (
-            <input data-model-provider aria-label={t('model.provider')} value={modelProvider} onChange={(event) => { setModelProvider(event.target.value) }} />
-          )}
-        </div>
-        <div className={css.infoRow}>
-          <span>{t('model.name')}</span>
-          {catalog !== undefined && catalog.providers.length > 0 ? (
-            <select data-model-name aria-label={t('model.name')} value={modelName} onChange={(event) => { setModelName(event.target.value) }}>
-              <option value="">{t('model.followDefault')}</option>
-              {(catalog.providers.find(entry => entry.id === modelProvider)?.models ?? []).map(model => <option key={model.id} value={model.id}>{model.name}</option>)}
-            </select>
-          ) : (
-            <input data-model-name aria-label={t('model.name')} value={modelName} onChange={(event) => { setModelName(event.target.value) }} />
-          )}
-        </div>
-        {modelError !== undefined && <FailureNote title={t('info.modelFailed')} detail={modelError} detailLabel={t('manage.diagnostic')} data-manage-model-error />}
-        <div className={css.developActions}>
-          <Button data-model-reset disabled={modelBusy} onClick={() => {
-            setModelBusy(true)
-            setModelError(undefined)
-            void props.setAppModel(app.id, null).then((ok) => {
-              if (!ok) { setModelError(t('model.saveFailed')); return }
-              setModelProvider('')
-              setModelName('')
-            }).finally(() => { setModelBusy(false) })
-          }}>{t('model.followDefault')}</Button>
-          <Button data-model-save variant="primary" disabled={modelBusy} onClick={() => {
-            setModelBusy(true)
-            setModelError(undefined)
-            void props.setAppModel(app.id, modelProvider.trim() === '' || modelName.trim() === '' ? null : { provider: modelProvider.trim(), model: modelName.trim() }).then((ok) => {
-              if (!ok) setModelError(t('model.saveFailed'))
-            }).finally(() => { setModelBusy(false) })
-          }}>{t('model.save')}</Button>
-        </div>
-        {usage !== undefined && (
-          <>
-            <p className={css.caption} data-model-usage data-model-tokens={tokenTotal === undefined ? 'unknown' : String(tokenTotal)}>
-              {t('model.usage', {
-                calls: String(usage.calls),
-                succeeded: String(usage.succeeded),
-                failed: String(usage.failed),
-                cancelled: String(usage.cancelled),
-                duration: String(usage.totalDurationMs),
-                tokens: tokenTotal === undefined ? t('model.unknown') : String(tokenTotal),
-                missing: String(usage.usageMissing),
-              })}
-            </p>
-            {(usage.lastModel !== undefined || usage.lastStatus !== undefined) && (
-              <p
-                className={css.caption}
-                data-model-last
-                data-model-last-model={usage.lastModel === undefined ? undefined : `${usage.lastModel.provider}/${usage.lastModel.model}`}
-                data-model-last-status={usage.lastStatus}
-              >
-                {t('model.last', {
-                  model: usage.lastModel === undefined ? t('model.unknown') : `${usage.lastModel.provider}/${usage.lastModel.model}`,
-                  status: usage.lastStatus === undefined
-                    ? t('model.unknown')
-                    : t(usage.lastStatus === 'success' ? 'model.status.success' : usage.lastStatus === 'failed' ? 'model.status.failed' : 'model.status.cancelled'),
-                })}
-              </p>
-            )}
-          </>
-        )}
-        {limits !== undefined && (
-          <div data-model-limits>
-            <p className={listCss.sectionTitle}>{t('limits.title')}</p>
-            <label className={css.infoRow}>
-              <input type="checkbox" data-limits-background checked={limits.background} onChange={(event) => { setLimits({ ...limits, background: event.target.checked }) }} />
-              <span>{t('limits.background')}</span>
-            </label>
-            <div className={css.infoRow}>
-              <span>{t('limits.concurrent')}</span>
-              <input type="number" min="1" aria-label={t('limits.concurrent')} data-limits-concurrent value={limits.maxConcurrent ?? ''} onChange={(event) => {
-                const { maxConcurrent: _previous, ...rest } = limits
-                setLimits(event.target.value === '' ? rest : { ...rest, maxConcurrent: Number(event.target.value) })
-              }} />
-            </div>
-            <div className={css.infoRow}>
-              <span>{t('limits.perMinute')}</span>
-              <input type="number" min="1" aria-label={t('limits.perMinute')} data-limits-per-minute value={limits.maxCallsPerMinute ?? ''} onChange={(event) => {
-                const { maxCallsPerMinute: _previous, ...rest } = limits
-                setLimits(event.target.value === '' ? rest : { ...rest, maxCallsPerMinute: Number(event.target.value) })
-              }} />
-            </div>
-            {limitsError !== undefined && <FailureNote title={t('info.limitsFailed')} detail={limitsError} detailLabel={t('manage.diagnostic')} data-manage-limits-error />}
-            <div className={css.developActions}>
-              <Button data-limits-save variant="primary" disabled={limitsBusy} onClick={() => {
-                setLimitsBusy(true)
-                setLimitsError(undefined)
-                void props.setModelLimits(app.id, limits).then((ok) => { if (!ok) setLimitsError(t('limits.saveFailed')) }).finally(() => { setLimitsBusy(false) })
-              }}>{t('limits.save')}</Button>
-            </div>
-          </div>
-        )}
-      </section>
-      </>)}
-      {section === 'status' && (<>
-      <p className={css.caption}>{app.description}</p>
-      {app.objectTypes !== undefined && app.objectTypes.length > 0 && (
-        <section data-manage-object-types>
-          <p className={listCss.sectionTitle}>{t('info.objectTypes.title')}</p>
-          <ul className={listCss.needList}>
-            {app.objectTypes.map(objectType => (
-              <li className={listCss.need} key={objectType.type} data-object-type={objectType.type}>
-                <div className={listCss.needHead}><span className={listCss.needName}>{objectType.type}</span></div>
-                {objectType.description !== undefined && <p className={listCss.needPurpose}>{objectType.description}</p>}
-                <code>{objectType.resolveOperation}</code>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-      </>)}
-      </>)}
-      {section === 'data' && (<>
-      <p className={listCss.sectionTitle}>{t('info.data.title')}</p>
-      {app.data !== undefined && (
-        <dl className={css.infoRows} data-manage-data-declared>
-          <div className={css.infoRow}><dt>{t('info.data.declaredKind')}</dt><dd><code>{app.data.kind}</code></dd></div>
-          {(app.data.namespace !== undefined || app.data.path !== undefined) && (
-            <div className={css.infoRow}><dt>{t('info.data.declaredLocation')}</dt><dd><code>{app.data.namespace ?? app.data.path}</code></dd></div>
-          )}
-          {app.data.schemaVersion !== undefined && (
-            <div className={css.infoRow}><dt>{t('info.data.declaredSchema')}</dt><dd>{String(app.data.schemaVersion)}</dd></div>
-          )}
-        </dl>
-      )}
-      {dataError !== undefined && (
-        <FailureNote
-          title={t('info.data.failed')}
-          detail={dataError}
-          detailLabel={t('info.data.diagnostic')}
-          data-manage-data-error
-          action={<Button size="sm" variant="ghost" onClick={reloadData} data-manage-data-retry>{t('reads.retry')}</Button>}
-        />
-      )}
-      {data === undefined ? (dataError === undefined ? <p className={css.caption} data-manage-data-loading>{t('info.data.loading')}</p> : null) : (
-        <div data-manage-data>
-          <p className={css.caption} data-manage-data-boundary>{t('info.data.boundary')}</p>
-          <dl className={css.infoRows}>
-            <div className={css.infoRow}><dt>{t('info.data.path')}</dt><dd><code>{data.path}</code></dd></div>
-            <div className={css.infoRow}>
-              <dt>{t('info.data.size')}</dt>
-              <dd>
-                {data.byteSize === undefined ? '—' : formatBytes(data.totalByteSize ?? data.byteSize)}
-                {data.walByteSize !== undefined && ` (${t('info.data.sizeWal', { size: formatBytes(data.walByteSize) })})`}
-              </dd>
-            </div>
-            <div className={css.infoRow}><dt>{t('info.data.schema')}</dt><dd>{String(data.schemaVersion)}</dd></div>
-            <div className={css.infoRow}><dt>{t('info.data.documents')}</dt><dd>{String(data.documentCount)}</dd></div>
-            <div className={css.infoRow}>
-              <dt>{t('info.data.collections')}</dt>
-              <dd>{Object.entries(data.collections).map(([name, count]) => `${name}: ${String(count)}`).join(', ') || t('info.data.empty')}</dd>
-            </div>
-          </dl>
-          {namespaceData && (<>
-          <div data-manage-data-backups>
-            <p className={listCss.sectionTitle}>{t('info.data.backups')}</p>
-            {data.backups.length === 0
-              ? <p className={css.caption} data-manage-data-backups-empty>{t('info.data.backupsEmpty')}</p>
-              : (
-                  <ul className={css.dataList}>
-                    {data.backups.map(backup => (
-                      <li key={backup.path} className={css.dataItem} data-manage-data-backup={backup.path}>
-                        <span>{new Date(backup.modifiedAt).toLocaleString()}</span>
-                        <span>{formatBytes(backup.byteSize)}</span>
-                        <code className={css.dataPath}>{backup.path}</code>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          data-manage-data-restore={backup.path}
-                          disabled={restoreBusy}
-                          onClick={() => { startRestore(backup) }}
-                        >
-                          {t('info.data.restore')}
-                        </Button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-            {data.backupCount > data.backups.length && (
-              <p className={css.caption} data-manage-data-backup-more>
-                {t('info.data.backupMore', { count: String(data.backupCount - data.backups.length) })}
-              </p>
-            )}
-          </div>
-          {restoreBusy && <p className={css.caption} data-manage-data-restore-loading>{t('info.data.restoring')}</p>}
-          {restoreError !== undefined && <FailureNote title={t('info.data.restoreFailed')} detail={restoreError} detailLabel={t('info.data.diagnostic')} data-manage-data-restore-error />}
-          {restorePreview !== undefined && restoreSource !== undefined && (
-            <div className={css.dataRestore} data-manage-data-restore-preview>
-              <p className={listCss.sectionTitle}>{t('info.data.restorePreview')}</p>
-              <p className={css.caption} data-manage-data-restore-documents>
-                {t('info.data.restoreDocuments', {
-                  backupOnly: String(restorePreview.documents.backupOnly),
-                  currentOnly: String(restorePreview.documents.currentOnly),
-                  modified: String(restorePreview.documents.modified),
-                  unchanged: String(restorePreview.documents.unchanged),
-                })}
-              </p>
-              <p className={css.caption} data-manage-data-restore-collections>
-                {t('info.data.restoreCollections', {
-                  backupOnly: String(restorePreview.collections.backupOnly),
-                  currentOnly: String(restorePreview.collections.currentOnly),
-                  modified: String(restorePreview.collections.modified),
-                  unchanged: String(restorePreview.collections.unchanged),
-                })}
-              </p>
-              {restorePreview.conflicts.length > 0 && (
-                <div data-manage-data-restore-conflicts>
-                  <p className={listCss.sectionTitle}>{t('info.data.restoreConflicts')}</p>
-                  <ul className={css.dataList}>
-                    {restorePreview.conflicts.map(conflict => (
-                      <li key={`${conflict.kind}:${conflict.name}:${conflict.key ?? ''}`} className={css.dataItem} data-manage-data-restore-conflict>
-                        <span>{conflict.kind === 'document' ? t('info.data.restoreDocument') : t('info.data.restoreCollection')}</span>
-                        <code className={css.dataPath}>{conflict.name}{conflict.key === undefined ? '' : ` / ${conflict.key}`}</code>
-                      </li>
-                    ))}
-                  </ul>
-                  {restorePreview.truncated && (
-                    <p className={css.caption} data-manage-data-restore-truncated>{t('info.data.restoreTruncated', { count: String(restorePreview.conflictCount - restorePreview.conflicts.length) })}</p>
-                  )}
-                </div>
-              )}
-              {restorePreview.metaChanged.length > 0 && (
-                <p className={css.caption} data-manage-data-restore-meta>{t('info.data.restoreMeta', { count: String(restorePreview.metaChanged.length) })}</p>
-              )}
-              <p className={css.caption} data-manage-data-restore-warning>{t('info.data.restoreWarning')}</p>
-              <div className={css.actions}>
-                <Button size="sm" data-manage-data-restore-confirm disabled={restoreBusy} onClick={() => { setDataConfirm('restore') }}>{t('info.data.restoreConfirm')}</Button>
-                <Button size="sm" variant="ghost" data-manage-data-restore-cancel disabled={restoreBusy} onClick={cancelRestore}>{t('info.data.restoreCancel')}</Button>
-              </div>
-            </div>
-          )}
-          {restoreResult !== undefined && (
-            <div data-manage-data-restore-result>
-              <span role="status">{t('info.data.restored', { backup: restoreResult.backupPath })}</span>
-              {restoreResult.reload === 'failed' && (
-                <span role="alert" data-manage-data-restore-reload-failed>
-                  {t('info.data.restoreReloadFailed', { reason: restoreResult.reloadError ?? '' })}
-                  {props.reloadImportedData !== undefined && (
-                    <button type="button" className={css.debugToggle} data-manage-data-restore-reload-retry onClick={retryReload}>{t('info.data.reloadRetry')}</button>
-                  )}
-                </span>
-              )}
-            </div>
-          )}
-          <div className={css.dataActions}>
-            <button type="button" className={css.debugToggle} data-manage-data-export onClick={exportData}>{t('info.data.export')}</button>
-            <input
-              id={`data-import-${app.id}`} type="file" accept="application/json,.json"
-              className={css.hiddenFile} data-manage-data-file
-              disabled={importPhase === 'reading' || importPhase === 'committing'}
-              onChange={(event) => { chooseImport(event.target.files?.[0]) }}
-            />
-            <label className={css.debugToggle} htmlFor={`data-import-${app.id}`} data-manage-data-import>{t('info.data.import')}</label>
-            {importFileName !== undefined && (
-              <span className={css.meta} data-manage-data-file-name>
-                {t('info.data.importFile', { name: importFileName })}
-              </span>
-            )}
-            {importPhase === 'reading' && (
-              <span className={css.meta} role="status" data-manage-data-reading>{t('info.data.importReading')}</span>
-            )}
-            {importPreview !== undefined && (
-              <span data-manage-data-preview data-import-phase={importPhase}>
-                {t('info.data.preview', {
-                  documents: String(importPreview.documents),
-                  collections: String(importPreview.collections),
-                  newDocuments: String(importPreview.newDocuments),
-                  overwrittenDocuments: String(importPreview.overwrittenDocuments),
-                  removedDocuments: String(importPreview.removedDocuments),
-                  newCollectionItems: String(importPreview.newCollectionItems),
-                  overwrittenCollectionItems: String(importPreview.overwrittenCollectionItems),
-                  removedCollectionItems: String(importPreview.removedCollectionItems),
-                })}
-                <Button
-                  size="sm"
-                  data-manage-data-confirm
-                  disabled={importPhase === 'committing'}
-                  onClick={() => { setDataConfirm('import') }}
-                >{importPhase === 'committing' ? t('info.data.importing') : t('info.data.confirm')}</Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  data-manage-data-cancel
-                  disabled={importPhase === 'committing'}
-                  onClick={cancelImport}
-                >{t('info.data.importCancel')}</Button>
-              </span>
-            )}
-            {importResult !== undefined && (
-              <span role="status" data-manage-data-result>
-                {t('info.data.imported', { backup: importResult.backupPath })}
-                {importResult.reload === 'failed' && (
-                  <span role="alert" data-manage-data-reload-failed>
-                    {t('info.data.reloadFailed', { reason: importResult.reloadError ?? '' })}
-                    {props.reloadImportedData !== undefined && (
-                      <button type="button" className={css.debugToggle} data-manage-data-reload-retry onClick={retryReload}>{t('info.data.reloadRetry')}</button>
-                    )}
-                  </span>
-                )}
-              </span>
-            )}
-            {props.pruneBackups !== undefined && (
-              <Button size="sm" variant="ghost" data-manage-data-prune onClick={() => { setDataConfirm('prune') }}>{t('info.data.prune')}</Button>
-            )}
-            {pruned !== undefined && (
-              <span role="status" data-manage-data-pruned>{t('info.data.pruned', { count: String(pruned) })}</span>
-            )}
-          </div>
-
-          {dataConfirm === undefined ? null : (
-            <Modal
-              open
-              onClose={() => { setDataConfirm(undefined) }}
-              title={dataConfirm === 'restore' ? t('info.data.restoreDialogTitle') : dataConfirm === 'import' ? t('info.data.importDialogTitle') : t('info.data.pruneDialogTitle')}
-              closeLabel={t('info.data.dialogClose')}
-              tone="warning"
-              description={dataConfirm === 'restore'
-                ? t('info.data.restoreDialogBody', { backup: restoreSource?.path ?? '' })
-                : dataConfirm === 'import'
-                  ? t('info.data.importDialogBody', { name: importFileName ?? '' })
-                  : t('info.data.pruneDialogBody')}
-              footer={(
-                <>
-                  <Button data-modal-autofocus data-data-confirm-no onClick={() => { setDataConfirm(undefined) }}>{t('info.data.dialogCancel')}</Button>
-                  <Button
-                    variant="primary"
-                    data-data-confirm-yes
-                    onClick={() => {
-                      const kind = dataConfirm
-                      setDataConfirm(undefined)
-                      if (kind === 'restore') confirmRestore()
-                      else if (kind === 'import' && importPreview !== undefined) confirmImport(importPreview, importText ?? '')
-                      else if (kind === 'prune') pruneBackups()
-                    }}
-                  >{dataConfirm === 'restore' ? t('info.data.restoreYes') : dataConfirm === 'import' ? t('info.data.importYes') : t('info.data.pruneYes')}</Button>
-                </>
-              )}
-            >
-              <div data-data-confirm-dialog data-confirm-kind={dataConfirm}>
-                {dataConfirm === 'restore' && restorePreview !== undefined && (
-                  <>
-                    <p>{t('info.data.restoreDocuments', {
-                      backupOnly: String(restorePreview.documents.backupOnly),
-                      currentOnly: String(restorePreview.documents.currentOnly),
-                      modified: String(restorePreview.documents.modified),
-                      unchanged: String(restorePreview.documents.unchanged),
-                    })}</p>
-                    <p>{t('info.data.restoreCollections', {
-                      backupOnly: String(restorePreview.collections.backupOnly),
-                      currentOnly: String(restorePreview.collections.currentOnly),
-                      modified: String(restorePreview.collections.modified),
-                      unchanged: String(restorePreview.collections.unchanged),
-                    })}</p>
-                  </>
-                )}
-                {dataConfirm === 'import' && importPreview !== undefined && (
-                  <p>{t('info.data.preview', {
-                    documents: String(importPreview.documents),
-                    collections: String(importPreview.collections),
-                    newDocuments: String(importPreview.newDocuments),
-                    overwrittenDocuments: String(importPreview.overwrittenDocuments),
-                    removedDocuments: String(importPreview.removedDocuments),
-                    newCollectionItems: String(importPreview.newCollectionItems),
-                    overwrittenCollectionItems: String(importPreview.overwrittenCollectionItems),
-                    removedCollectionItems: String(importPreview.removedCollectionItems),
-                  })}</p>
-                )}
-              </div>
-            </Modal>
-          )}
-          </>)}
-        </div>
-      )}
-      </>)}
-      {section === 'developer' && (<>
-      {app.connections !== undefined && app.connections.length > 0 && (
-        <section data-manage-connections>
-          <p className={listCss.sectionTitle}>{t('info.chains.title')}</p>
-          <ul className={listCss.needList}>
-            {app.connections.map(connection => (
-              <li className={listCss.need} key={connection.kind === 'call' ? `call:${connection.target}` : `sub:${connection.publisher}:${connection.event}`} data-connection={connection.kind === 'call' ? connection.target : `${connection.publisher}#${connection.event}`}>
-                <div className={listCss.needHead}>
-                  <span className={listCss.needName}>{connection.kind === 'call' ? connection.target : `${connection.publisher}#${connection.event}`}</span>
-                </div>
-                <p className={listCss.needPurpose}>
-                  {connection.kind === 'call'
-                    ? t('info.chains.call', { ops: connection.ops === 'all' ? t('info.chains.all') : connection.ops.join(', '), state: connection.available ? t('info.chains.available') : t('info.chains.missing') })
-                    : t('info.chains.subscription', { state: connection.available ? (connection.open ? t('info.chains.open') : t('info.chains.closed')) : t('info.chains.missing') })}
-                </p>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-      {app.needs.some(need => need.startsWith('capability:')) && (
-        <section data-manage-connections>
-          <p className={listCss.sectionTitle}>{t('info.connections.title')}</p>
-          <p className={css.caption}>{t('info.connections.hint')}</p>
-          <ul className={listCss.needList}>
-            {app.needs.filter(need => need.startsWith('capability:')).map(need => (
-              <li className={listCss.need} key={need} data-capability={need}>
-                <div className={listCss.needHead}><span className={listCss.needName}>{need.slice('capability:'.length)}</span></div>
-                <p className={listCss.needPurpose}>{t('info.connections.capability')}</p>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-      <p className={listCss.sectionTitle}>{t('info.ops')}</p>
-      <ul className={listCss.records} data-app-ops>
-        {app.ops.map(op => (
-          <li key={op.name} className={listCss.record}>
-            <div className={listCss.recordHead}>
-              <code className={listCss.code}>{op.name}</code>
-              {op.exposure.ai !== undefined && <code className={listCss.code}>ai:{op.exposure.ai}</code>}
-              {op.exposure.peers !== undefined && <code className={listCss.code}>peers:{op.exposure.peers}</code>}
-            </div>
-            <p className={listCss.recordMessage}>{op.description}</p>
-          </li>
-        ))}
-      </ul>
-      <div className={css.debug}>
-        <button
-          type="button"
-          className={css.debugToggle}
-          data-manage-debug-toggle
-          aria-expanded={debugOpen}
-          onClick={() => { setDebugOpen(open => !open) }}
-        >
-          {t('menu.debug')}
-        </button>
-        {debugOpen && (
-          // Keyed by application: switching which application is managed must
-          // not carry the previous one's arguments or result into this form.
-          <GenericCallForm
-            key={app.id}
-            app={app}
-            call={pageProps.call}
-            cancel={pageProps.cancel}
-            t={t}
-          />
-        )}
-      </div>
-      {view !== undefined && hasSettings(view) && (
-        <p className={css.caption}>{t('info.settingsHint')}</p>
-      )}
-      </>)}
+      {props.section === 'status' && <ManagementStatusTab {...props} />}
+      {props.section === 'model' && <ManagementModelTab {...props} />}
+      {props.section === 'data' && <ManagementDataTab {...props} />}
+      {props.section === 'developer' && <ManagementDeveloperTab {...props} />}
     </section>
   )
 }
-

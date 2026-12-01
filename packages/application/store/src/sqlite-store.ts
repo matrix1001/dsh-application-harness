@@ -20,8 +20,9 @@
  * @module @matrix1001/dsh-application-harness-store/sqlite-store
  */
 
-import { copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 
 /** The database schema version this build writes (SQLite `user_version`). */
@@ -122,6 +123,16 @@ export interface DataStoreExport {
     collections: Record<string, Array<{ key: string; seq: number; value: unknown; updatedAt: number }>>
     meta: Record<string, string>
   }>
+}
+
+/** One application namespace's row counts, without reading the rows themselves. */
+export interface DataStats {
+  /** Number of documents in the namespace. */
+  readonly documentCount: number
+  /** Row count per collection, by collection name. */
+  readonly collections: Readonly<Record<string, number>>
+  /** Highest document schema version in the namespace, or 0 when empty. */
+  readonly schemaVersion: number
 }
 
 /** The app-id/scope/collection vocabulary: no separators, no SQL surprises. */
@@ -257,11 +268,21 @@ export class SqliteDataStore {
       db.exec('PRAGMA journal_mode = WAL')
       db.exec('PRAGMA synchronous = FULL')
       db.exec('PRAGMA busy_timeout = 5000')
+      // New databases reclaim free pages incrementally; an existing database
+      // keeps its mode (a full migration is a separate maintenance action).
+      db.exec('PRAGMA auto_vacuum = INCREMENTAL')
       db.exec('PRAGMA foreign_keys = ON')
-      const check = db.prepare('PRAGMA quick_check').get() as Row | undefined
-      /* v8 ignore next -- a database that fails quick_check cannot be constructed by this test suite */
-      if (check !== undefined && textOf(Object.values(check)[0]) !== 'ok') {
-        throw new StoreError('storage-corrupt', `the application database failed its integrity check: ${JSON.stringify(check)}`)
+      // A marker left by `close()` proves the previous process shut down
+      // cleanly; only an unclean shutdown (or a first open) pays quick_check.
+      const marker = this.cleanMarker()
+      const clean = marker !== undefined && existsSync(marker)
+      if (clean) rmSync(marker, { force: true })
+      if (!clean) {
+        const check = db.prepare('PRAGMA quick_check').get() as Row | undefined
+        /* v8 ignore next -- a database that fails quick_check cannot be constructed by this test suite */
+        if (check !== undefined && textOf(Object.values(check)[0]) !== 'ok') {
+          throw new StoreError('storage-corrupt', `the application database failed its integrity check: ${JSON.stringify(check)}`)
+        }
       }
       const version = integer((db.prepare('PRAGMA user_version').get() as Row | undefined)?.user_version)
       if (version > DATA_STORE_SCHEMA_VERSION) {
@@ -311,7 +332,17 @@ export class SqliteDataStore {
     /* v8 ignore next -- called only after a file-backed open failed */
     if (this.dbPath === undefined || this.dbPath === ':memory:' || !existsSync(this.dbPath)) return
     const stamp = new Date().toISOString().replaceAll(':', '-').replaceAll('.', '-')
-    try { copyFileSync(this.dbPath, `${this.dbPath}.corrupt-${stamp}`) } catch { /* best effort */ }
+    const target = `${this.dbPath}.corrupt-${stamp}`
+    const marker = this.cleanMarker()
+    /* v8 ignore next -- a file-backed store always has a marker path */
+    if (marker !== undefined) rmSync(marker, { force: true })
+    // WAL mode keeps the newest committed frames in `-wal` until checkpoint;
+    // a quarantine that copies only the main file can lose the last writes.
+    for (const suffix of ['', '-wal', '-shm']) {
+      const source = `${this.dbPath}${suffix}`
+      if (!existsSync(source)) continue
+      try { copyFileSync(source, `${target}${suffix}`) } catch { /* best effort */ }
+    }
   }
 
   /** Open one application's scoped handle. */
@@ -319,10 +350,36 @@ export class SqliteDataStore {
     return new Namespace(this, nameOf(appId, 'application id'))
   }
 
+  /** Count one namespace's documents/collections and its highest schema version. */
+  dataStats(appId: string): DataStats {
+    const id = nameOf(appId, 'application id')
+    const documents = this.db.prepare(
+      'SELECT COUNT(*) AS count, COALESCE(MAX(schema_version), 0) AS schema_version FROM app_documents WHERE app_id = ?',
+    ).get(id) as Row
+    const collections = this.db.prepare(
+      'SELECT collection, COUNT(*) AS count FROM app_collections WHERE app_id = ? GROUP BY collection ORDER BY collection',
+    ).all(id) as Row[]
+    return {
+      documentCount: integer(documents.count),
+      collections: Object.fromEntries(collections.map(row => [textOf(row.collection), integer(row.count)])),
+      schemaVersion: integer(documents.schema_version),
+    }
+  }
+
   /** Close the connection (tests and row teardown). */
   close(): void {
     if (this.depth !== 0) throw new StoreError('storage-conflict', 'cannot close the store inside a transaction')
     this.db.close()
+    const marker = this.cleanMarker()
+    if (marker !== undefined) {
+      try { writeFileSync(marker, `${new Date().toISOString()}\n`) } catch { /* the next open just checks again */ }
+    }
+  }
+
+  /** The clean-shutdown marker beside the database, when it has a file. */
+  private cleanMarker(): string | undefined {
+    if (this.dbPath === undefined || this.dbPath === ':memory:') return undefined
+    return `${this.dbPath}.clean`
   }
 
   /** The current document for one app/scope. */
@@ -515,6 +572,43 @@ export class SqliteDataStore {
     return { version: 1, exportedAt: this.clock(), apps }
   }
 
+  /**
+   * Read one namespace out of another database file without copying it.
+   * The backup is attached read-only; the live connection is untouched.
+   * @param path - the backup database file.
+   * @param appId - the namespace to read.
+   * @returns the namespace, or undefined when the backup has no rows for it.
+   */
+  readNamespaceFromFile(path: string, appId: string): DataStoreExport['apps'][string] | undefined {
+    if (this.depth !== 0) throw new StoreError('storage-conflict', 'cannot read a backup inside a transaction')
+    const id = nameOf(appId, 'application id')
+    const uri = `${pathToFileURL(path).href}?mode=ro`
+    this.db.exec(`ATTACH DATABASE '${uri.replaceAll("'", "''")}' AS backup_read`)
+    try {
+      const documents: DataStoreExport['apps'][string]['documents'] = Object.create(null) as DataStoreExport['apps'][string]['documents']
+      for (const row of this.db.prepare('SELECT scope, schema_version, revision, value, updated_at FROM backup_read.app_documents WHERE app_id = ? ORDER BY scope').all(id) as Row[]) {
+        documents[textOf(row.scope)] = {
+          schemaVersion: integer(row.schema_version), revision: integer(row.revision),
+          value: jsonOf(row.value), updatedAt: integer(row.updated_at),
+        }
+      }
+      const collections: DataStoreExport['apps'][string]['collections'] = Object.create(null) as DataStoreExport['apps'][string]['collections']
+      for (const row of this.db.prepare('SELECT collection, key, seq, value, updated_at FROM backup_read.app_collections WHERE app_id = ? ORDER BY collection, seq').all(id) as Row[]) {
+        const key = textOf(row.collection)
+        const rows = collections[key] ??= []
+        rows.push({ key: textOf(row.key), seq: integer(row.seq), value: jsonOf(row.value), updatedAt: integer(row.updated_at) })
+      }
+      const meta: DataStoreExport['apps'][string]['meta'] = Object.create(null) as DataStoreExport['apps'][string]['meta']
+      for (const row of this.db.prepare('SELECT key, value FROM backup_read.app_meta WHERE app_id = ? ORDER BY key').all(id) as Row[]) {
+        meta[textOf(row.key)] = textOf(row.value)
+      }
+      if (Object.keys(documents).length === 0 && Object.keys(collections).length === 0 && Object.keys(meta).length === 0) return undefined
+      return { documents, collections, meta }
+    } finally {
+      try { this.db.exec('DETACH DATABASE backup_read') } catch { /* the caller still gets its answer; the connection closes with the row */ }
+    }
+  }
+
   /** Replace or merge an export. Validation happens before the transaction starts. */
   importAll(data: unknown, options: { mode?: 'replace' | 'merge' } = {}): { apps: number; documents: number; collections: number } {
     const parsed = parseExport(data)
@@ -605,6 +699,12 @@ export class SqliteDataStore {
   byteSize(): number | undefined {
     if (this.dbPath === undefined) return undefined
     try { return statSync(this.dbPath).size } catch { return undefined }
+  }
+
+  /** Rebuild the database file to return free pages to the filesystem. */
+  compact(): void {
+    if (this.depth !== 0) throw new StoreError('storage-conflict', 'cannot compact inside a transaction')
+    this.db.exec('VACUUM')
   }
 }
 

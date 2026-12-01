@@ -2,8 +2,9 @@
 /**
  * 行聚合生成器（官方通道迁移计划决策 2）：把各包的 `dsh.appRow` 声明聚合进
  * bundle 的 cordis.patch.yml——机制行在 marker 之上（手写、真源不动），应用行
- * 在 marker 之下（生成、确定性排序）。行序 = setup.mjs 惯例（examples 先、
- * client 视图后，各按包名序）。`--check` 模式：生成产物与提交内容不一致即红
+ * 在 marker 之下（生成、确定性排序）。行序 = 部署声明 `deployment.yml` 的顺序
+ * （应用宿主行按 `applications`，client 视图行按 `client.packages`），这份顺序
+ * 就是应用区呈现的默认顺序。`--check` 模式：生成产物与提交内容不一致即红
  * （release:check 门——漂移必须显式重生成并提交，杜绝手工改行）。
  *
  * **同一份生成器还维护 web 示例 overlay 的机械段**（`examples/web-application/
@@ -68,20 +69,31 @@ function generateOverlay(bundlePatch) {
   return `${head}- insert:\n${OVERLAY_MACHINERY_START}\n${machineryRegion(bundlePatch)}\n${tail}`
 }
 
-/** The production application and client rosters declared by the deployment descriptor. */
+/**
+ * The production application and client rosters declared by the deployment
+ * descriptor, in declaration order. That order is what the area presents by
+ * default, so the generated rows keep it instead of imposing another.
+ * @returns the package names, applications first, then client packages.
+ */
 function deployedRosters() {
   const descriptor = parseYaml(readFileSync(join(ROOT, 'packages/bundle/app-harness/deployment.yml'), 'utf8'))
   return {
-    applications: new Set((descriptor?.applications ?? []).map(row => row.package)),
-    clients: new Set(descriptor?.client?.packages ?? []),
+    applications: (descriptor?.applications ?? []).map(row => row.package),
+    clients: descriptor?.client?.packages ?? [],
   }
 }
 
-/** 收集各包的 dsh.appRow 声明（examples 先、client 后，各按包名序——setup.mjs 同惯例）。 */
+/**
+ * Collect each package's `dsh.appRow` in deployment declaration order:
+ * application hosts in `applications` order, then client views in
+ * `client.packages` order. A declared package without a row (a framework
+ * client, say) contributes nothing.
+ * @returns the rows, ready to render.
+ */
 function collectRows() {
-  const rows = []
   const deployed = deployedRosters()
-  const readRow = (dir, allowed) => {
+  const byPackage = new Map()
+  const readRow = (dir) => {
     const pkgFile = join(dir, 'package.json')
     if (!existsSync(pkgFile)) return
     let pkg
@@ -91,11 +103,16 @@ function collectRows() {
       return
     }
     const row = pkg === null || typeof pkg !== 'object' ? undefined : pkg.dsh?.appRow
-    if (row === undefined || !allowed.has(pkg.name)) return
-    rows.push(row)
+    if (row === undefined || typeof pkg.name !== 'string') return
+    byPackage.set(pkg.name, row)
   }
-  for (const dir of appHostDirs(ROOT)) readRow(dir, deployed.applications)
-  for (const dir of appViewDirs(ROOT)) readRow(dir, deployed.clients)
+  for (const dir of appHostDirs(ROOT)) readRow(dir)
+  for (const dir of appViewDirs(ROOT)) readRow(dir)
+  const rows = []
+  for (const name of [...deployed.applications, ...deployed.clients]) {
+    const row = byPackage.get(name)
+    if (row !== undefined) rows.push(row)
+  }
   return rows
 }
 

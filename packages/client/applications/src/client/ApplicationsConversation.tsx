@@ -9,7 +9,7 @@
  * second composer implementation.
  * @module @matrix1001/dsh-application-harness-client-applications/client/ApplicationsConversation
  */
-import type { PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ConversationViewsProps, WorkspaceSelectedHandler } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { ReactNode } from 'react'
 
@@ -19,7 +19,7 @@ export interface ApplicationsConversationInjected {
   openWorkspace: WorkspaceSelectedHandler
 }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface SlotMap {
     /** Session-scoped Conversation hosted by the application page's right pane. */
     'applications.conversation': {

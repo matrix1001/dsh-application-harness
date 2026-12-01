@@ -1,10 +1,14 @@
 {
-  // Client-side typecheck aggregate: packages/client tests (.ts and .tsx).
-  // Split from the host aggregate because both sides merge cordis Context
-  // under the same keys with different services; shared leaves build once
-  // and are referenced by both programs through each package's own
-  // references. Platform packages resolve through node_modules (file:
-  // links to the harness repo), never through project references.
+  // Client-side typecheck aggregate. Split from the host aggregate because
+  // both sides merge cordis Context under the same keys with different
+  // services; shared leaves build once and are referenced by both programs
+  // through each package's own references. Platform packages resolve through
+  // node_modules (file: links to the harness repo), never through project
+  // references.
+  //
+  // Reference-only aggregate: `files` is empty, so this program has no roots of
+  // its own — `tsc -b` only builds the referenced client projects. Test files
+  // are checked by tsconfig.tests.json.
   "extends": "./tsconfig.base.client.json",
   "compilerOptions": {
     "noEmit": true,
@@ -12,17 +16,7 @@
     // Tests execute under vitest on node.
     "types": ["node"]
   },
-  "include": [
-
-
-  ],
-  // A `*.host.spec.ts` covers the Host half of a split client package and
-  // belongs to the host aggregate, which excludes this program's `*.client.*`
-  // in turn. `exclude` wins over `include`, so the test glob above stays broad.
-  "exclude": [
-    "packages/client/*/tests/**/*.host.spec.ts",
-    "apps/*/view/tests/**/*.host.spec.ts"
-  ],
+  "files": [],
   "references": [
     { "path": "./packages/client/applications" },
     { "path": "./packages/client/chrome" },

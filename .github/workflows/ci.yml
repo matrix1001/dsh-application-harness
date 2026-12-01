@@ -35,8 +35,19 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Bootstrap the isolated profile
+        run: |
+          export DSH_HOME="$RUNNER_TEMP/ci-home"
+          export DSH_WORKSPACE="$RUNNER_TEMP/ci-workspace"
+          mkdir -p "$DSH_HOME" "$DSH_WORKSPACE"
+          {
+            echo "DSH_HOME=$DSH_HOME"
+            echo "DSH_WORKSPACE=$DSH_WORKSPACE"
+          } >> "$GITHUB_ENV"
+          node scripts/setup.mjs --profile application-harness --no-build
+
       - name: Quality gate (typecheck/docs/coverage/build/scripts/publint/contracts/smoke)
-        run: node scripts/gate.mjs --only typecheck,docs,coverage,build,scripts,publint,contracts,smoke,smoke-tooled
+        run: node scripts/gate.mjs --only typecheck,docs,coverage,build,scripts,publint,contracts,platform,smoke,smoke-tooled
         env:
           DIFF_BASE: origin/${{ github.base_ref || 'master' }}
 

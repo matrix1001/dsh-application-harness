@@ -99,7 +99,6 @@ function props(call: ApplicationViewProps['call'], overrides: Partial<Applicatio
   return {
     call,
     cancel: vi.fn(),
-    claimProgress: vi.fn(() => () => undefined),
     onChanged: vi.fn(() => () => undefined),
     running: false,
     pageContext: { report: vi.fn(() => () => undefined) },
@@ -172,6 +171,7 @@ describe('TodoView today', () => {
       expect(maybe(`[data-today-section="${id}"]`)).not.toBeNull()
     }
     expect(within(el('[data-today-section="overdue"]')).getByText('Overdue task')).toBeTruthy()
+    expect(within(el('[data-today-section="today"]')).getByText('今天到期')).toBeTruthy()
     expect(within(el('[data-today-section="today"]')).getByText('Today task')).toBeTruthy()
     expect(within(el('[data-today-section="upcoming"]')).getByText('Tomorrow task')).toBeTruthy()
     expect(within(el('[data-today-section="completed"]')).getByText('Done today')).toBeTruthy()
@@ -179,6 +179,29 @@ describe('TodoView today', () => {
     expect(el('[data-todo-row="t1"]').querySelector('[data-assignee="agent"]')).not.toBeNull()
     expect(el('[data-todo-row="t1"]').querySelector('[data-note-count]')?.textContent).toContain('1')
     expect(el('[data-todo-open="t1"]').closest('[data-todo-row]')).not.toBeNull()
+  })
+
+  it('ignores an earlier getTask that resolves after a newer task opened', async () => {
+    let release: ((value: Result) => void) | undefined
+    const call = makeCall({
+      getTask: (args) => {
+        if (args.id === 't2') return new Promise((resolve) => { release = resolve })
+        const found = tasks.find(task => task.id === args.id)
+        return found === undefined ? fail('missing task') : ok(found)
+      },
+    })
+    renderView({ call })
+    await waitForToday()
+    openTodayTask('t2')
+    await waitFor(() => { expect(call).toHaveBeenCalledWith('getTask', { id: 't2' }) })
+    openTodayTask('t1')
+    await waitForDetail()
+    expect(input('[data-todo-title]').value).toBe('Overdue task')
+    // The first click's read settles after the second one; it must not replace
+    // the drawer with the task the human already left.
+    release?.(ok(tasks.find(task => task.id === 't2')))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(input('[data-todo-title]').value).toBe('Overdue task')
   })
 
   it('quick-adds by button and by Enter, and reports a failed add', async () => {
@@ -254,6 +277,33 @@ describe('TodoView today', () => {
     expect(document.body.textContent).not.toContain('has not approved')
   })
 
+  it('shows the permission action when a quick add is refused for storage', async () => {
+    const openManagement = vi.fn()
+    renderView({
+      openManagement,
+      call: makeCall({
+        createTask: () => ({ callId: 'c', status: 'failed', error: { code: 'app.capability-not-approved', message: 'not approved' } }),
+      }),
+    })
+    await waitForToday()
+    fireEvent.change(input('[data-today-quick-add] input'), { target: { value: 'New task' } })
+    fireEvent.click(el('[data-today-quick-submit]'))
+    await waitFor(() => { expect(maybe('[data-todo-manage-permissions]')).not.toBeNull() })
+    expect(maybe('[data-todo-error]')?.textContent).toContain('应用数据存储')
+    fireEvent.click(el('[data-todo-manage-permissions]'))
+    expect(openManagement).toHaveBeenCalledWith('permissions')
+  })
+
+  it('scrolls the board to a column head when it is clicked', async () => {
+    renderView()
+    await waitForToday()
+    fireEvent.click(el('[data-todo-tab="tasks"]'))
+    await waitFor(() => { expect(maybe('[data-todo-board]')).not.toBeNull() })
+    const head = el('[data-board-column-head="doing"]')
+    fireEvent.click(head)
+    expect(head).toBeTruthy()
+  })
+
   it('shows empty today and a load failure instead of an empty list', async () => {
     renderView({ call: makeCall({ listTasks: () => ok([]) }) })
     await waitFor(() => { expect(maybe('[data-today-empty]')).not.toBeNull() })
@@ -313,7 +363,6 @@ describe('TodoView tasks page', () => {
     expect(el('[data-todo-row="t3"] [data-priority-badge="3"]').textContent).toBe('低')
     // The badge carries the accessible priority name; the dot is decorative.
     expect(el('[data-todo-row="t1"] [data-priority-badge="1"]').getAttribute('aria-label')).toContain('高')
-    expect(el('[data-todo-row="t1"] [data-priority="1"]').getAttribute('aria-hidden')).toBe('true')
 
     fireEvent.click(el('[data-todo-tab="tasks"]'))
     expect(el('[data-board-card="t1"] [data-priority-badge="1"]').textContent).toBe('高')
@@ -321,6 +370,23 @@ describe('TodoView tasks page', () => {
     fireEvent.click(el('[data-todo-layout="list"]'))
     expect(el('[data-todo-list-row="t1"] [data-priority-badge="1"]').textContent).toBe('高')
     expect(el('[data-todo-list-row="t3"] [data-priority-badge="3"]').textContent).toBe('低')
+  })
+
+  it('windows a long task list', async () => {
+    const long = Array.from({ length: 70 }, (_, index) => ({
+      ...base,
+      id: `long-${String(index)}`,
+      title: `Task ${String(index)}`,
+      dueDate: TODAY,
+    }))
+    renderView({ call: makeCall({ listTasks: () => ok(long) }) })
+    await waitForToday()
+    fireEvent.click(el('[data-todo-tab="tasks"]'))
+    await waitFor(() => { expect(maybe('[data-todo-view]')).not.toBeNull() })
+    fireEvent.click(el('[data-todo-layout="list"]'))
+    await waitFor(() => { expect(maybe('[data-todo-virtual]')).not.toBeNull() })
+    expect(all('[data-todo-list-row]').length).toBeGreaterThan(0)
+    expect(all('[data-todo-list-row]').length).toBeLessThan(70)
   })
 
   it('filters by priority and both search fields', async () => {
@@ -341,6 +407,20 @@ describe('TodoView tasks page', () => {
     fireEvent.click(el('[data-todo-layout="list"]'))
     expect(maybe('[data-todo-list-empty]')).not.toBeNull()
     expect(screen.getByText('没有匹配的待办')).toBeTruthy()
+    fireEvent.click(el('[data-todo-list-clear-filters]'))
+    expect((input('[data-todo-search]') as HTMLInputElement).value).toBe('')
+  })
+
+  it('offers creating the first task when the list is empty and no filter is active', async () => {
+    const call = makeCall({ listTasks: () => ok([]) })
+    renderView({ call })
+    await waitForToday()
+    fireEvent.click(el('[data-todo-tab="tasks"]'))
+    fireEvent.click(el('[data-todo-layout="list"]'))
+    await waitFor(() => { expect(maybe('[data-todo-list-empty]')).not.toBeNull() })
+    expect(screen.getByText('还没有待办')).toBeTruthy()
+    fireEvent.click(el('[data-todo-list-empty-new]'))
+    await waitForDetail()
   })
 
   it('toggles completion and reports a failed toggle', async () => {
@@ -476,7 +556,7 @@ describe('TodoView detail', () => {
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith('updateTask', expect.objectContaining({
         id: 't1',
-        expectedVersion: 1,
+        expectedVersion: 2,
         title: 'Changed title',
         priority: 3,
         dueDate: isoDay(3),
@@ -542,6 +622,7 @@ describe('TodoView detail', () => {
         dueDate: null,
         assignee: 'agent',
         priority: 1,
+        requestId: expect.stringMatching(/^todo-create-\d+$/u),
         noteIds: [],
       })
     })

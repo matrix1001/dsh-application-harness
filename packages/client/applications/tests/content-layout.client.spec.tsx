@@ -22,7 +22,7 @@ import { cleanup, fireEvent, render, type RenderResult } from '@testing-library/
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppInfo } from '@matrix1001/dsh-application-harness-host-bridge/client'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { AppSurface, type AppSurfaceProps } from '../src/client/AppSurface.tsx'
 import type { ApplicationView } from '../src/client/contract.ts'
 import type { ApplicationsState, RefusalCode } from '../src/client/shell.ts'
@@ -108,7 +108,7 @@ const noop = (): void => {}
  * @param over - an optional shell state (the notice case).
  * @returns the render result.
  */
-function show(view: ApplicationView | undefined, over: { readonly state?: ApplicationsState } = {}): RenderResult {
+function show(view: ApplicationView | undefined, over: { readonly state?: ApplicationsState; readonly covered?: boolean } = {}): RenderResult {
   return render(
     <AppSurface
       state={over.state ?? state()}
@@ -125,6 +125,7 @@ function show(view: ApplicationView | undefined, over: { readonly state?: Applic
       onAllowOnboarding={async () => false}
       onLaterOnboarding={async () => false}
       onDebug={noop}
+      covered={over.covered === true}
       t={t}
     />,
   )
@@ -134,6 +135,13 @@ function show(view: ApplicationView | undefined, over: { readonly state?: Applic
 function content(result: RenderResult): HTMLElement {
   const element = result.container.querySelector('[data-app-content]')
   if (!(element instanceof HTMLElement)) throw new Error('the surface rendered no content column')
+  return element
+}
+
+/** One rendered surface's page host (the element the `fill` bleed is applied to). */
+function host(result: RenderResult): HTMLElement {
+  const element = result.container.querySelector('[data-app-view-host]')
+  if (!(element instanceof HTMLElement)) throw new Error('the surface rendered no view host')
   return element
 }
 
@@ -173,11 +181,21 @@ function landAfterReturning(view: ApplicationView, from: number): number {
 }
 
 describe('the page’s height choice', () => {
+  it('keeps a covered surface out of the tab order', () => {
+    const covered = scroller(show(page(), { covered: true }))
+    expect(covered.hasAttribute('inert')).toBe(true)
+    expect(covered.getAttribute('aria-hidden')).toBe('true')
+    const open = scroller(show(page()))
+    expect(open.hasAttribute('inert')).toBe(false)
+    expect(open.hasAttribute('aria-hidden')).toBe(false)
+  })
+
   it('keeps the outer scroller and its memory for a page that declares nothing', () => {
     const restore = stubMetrics()
     try {
       const view = page()
       expect(content(show(view)).className).not.toContain(css.contentFill)
+      expect(host(show(view)).className).not.toContain(css.viewBleed)
       expect(landAfterReturning(view, 420)).toBe(420)
     } finally {
       restore()
@@ -203,6 +221,9 @@ describe('the page’s height choice', () => {
       // The height the notices leave is the content column's now: the page
       // inside scrolls itself (the rule lives in the stylesheet spec).
       expect(content(first).className).toContain(css.contentFill)
+      // A fill page also spans the surface: the shell applies the bleed, so the
+      // page itself never writes a negative margin.
+      expect(host(first).className).toContain(css.viewBleed)
       first.unmount()
       // The same sequence that gives a `flow` page its position back leaves
       // this page at the top: the outer memory is not consulted for it…

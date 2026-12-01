@@ -11,6 +11,7 @@
  * Usage:
  *   node scripts/test-plugin-local.mjs
  *   node scripts/test-plugin-local.mjs --keep
+ *   node scripts/test-plugin-local.mjs --browser
  * @module scripts/test-plugin-local
  */
 
@@ -20,6 +21,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { dirname, join, resolve } from 'node:path'
 import { load as parseYaml } from 'js-yaml'
 import { fileURLToPath } from 'node:url'
+import { chromium } from 'playwright'
+import { resolveChrome } from './playwright-chrome.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const WORK = join(ROOT, 'tmp', 'plugin-e2e')
@@ -37,6 +40,7 @@ const DEPLOYMENT = join(ROOT, 'packages', 'bundle', 'app-harness', 'deployment.y
 const BUNDLE = '@matrix1001/dsh-application-harness'
 
 const keep = process.argv.includes('--keep')
+const browserCheck = process.argv.includes('--browser')
 const workspace = `/tmp/dsh-plugin-e2e-${process.pid}`
 
 /** Run a child and fail on a non-zero exit. */
@@ -85,12 +89,15 @@ async function bootCheck(env) {
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   let output = ''
+  let url
   try {
     await new Promise((resolveBoot, reject) => {
       const timer = setTimeout(() => { reject(new Error(`test-plugin: installed profile did not report a URL within 30s\n${output}`)) }, 30_000)
       const inspect = (chunk) => {
         output += String(chunk)
-        if (/dsh web:\s+https?:\/\//u.test(output)) {
+        const match = /dsh web:\s+(https?:\/\/\S+)/u.exec(output)
+        if (match !== null) {
+          url = match[1]
           clearTimeout(timer)
           resolveBoot()
         }
@@ -102,7 +109,39 @@ async function bootCheck(env) {
         reject(new Error(`test-plugin: installed profile exited during boot (${String(signal ?? code)})\n${output}`))
       })
     })
-    return `http://127.0.0.1:${String(port)}`
+    if (url === undefined) url = `http://127.0.0.1:${String(port)}`
+    if (browserCheck) {
+      const executablePath = await resolveChrome()
+      const browser = await chromium.launch(executablePath === undefined ? {} : { executablePath })
+      try {
+        const page = await browser.newPage()
+        const failures = []
+        page.on('pageerror', error => failures.push(`pageerror: ${error.message}`))
+        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 })
+        await page.waitForLoadState('networkidle', { timeout: 60_000 }).catch(() => undefined)
+        // A fresh profile may show the preview note before the workspace picker;
+        // close that overlay so the interactive shell is reachable.
+        const cont = page.getByRole('button', { name: /^(继续|Continue)$/u })
+        if (await cont.count() > 0) await cont.first().click().catch(() => undefined)
+        await page.keyboard.press('Escape').catch(() => undefined)
+        await page.waitForTimeout(300)
+        // A fresh tarball profile opens on the workspace picker; the interactive
+        // shell is the proof that the installed client bundle hydrated. App-area
+        // behaviour is the repo browser lane's job.
+        const shell = page.locator('[data-app-all], button[aria-label="应用"], button[aria-label="Applications"], button[aria-label="选择工作区"], button[aria-label="Choose workspace"]').first()
+        await shell.waitFor({ state: 'visible', timeout: 60_000 }).catch(async (error) => {
+          void page.screenshot({ path: join(WORK, 'browser-failure.png'), fullPage: true }).catch(() => undefined)
+          const labels = await page.locator('button').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label')).filter(Boolean))
+          const text = await page.locator('body').innerText().catch(() => '')
+          const anchors = await page.locator('[data-app-all]').count().catch(() => -1)
+          throw new Error(`test-plugin: the installed profile rendered no interactive shell (${failures.join('; ') || 'no page error'})\nbuttons: ${String(labels)}\ndata-app-all: ${String(anchors)}\nbody: ${String(text).slice(0, 1200)}\n${String(error)}`)
+        })
+        if ((await page.locator('body').innerText()).trim() === '') throw new Error('test-plugin: the installed profile rendered an empty page')
+      } finally {
+        await browser.close()
+      }
+    }
+    return url
   } finally {
     child.kill('SIGTERM')
     await new Promise((resolveExit) => {
@@ -183,7 +222,7 @@ async function main() {
 
     process.stdout.write('test-plugin: booting the installed profile…\n')
     const url = await bootCheck(env)
-    process.stdout.write(`test-plugin: boot smoke reached ${url} (composed rows asserted; browser UI is the browser lane)\n`)
+    process.stdout.write(`test-plugin: boot smoke reached ${url}${browserCheck ? ' (browser shell asserted)' : ''}\n`)
 
     process.stdout.write(`test-plugin: PASS — ${nested.length} nested own package(s), bundle layer present, ${expectedRows.length} composed row(s), profile booted\n`)
     if (keep) {

@@ -229,7 +229,10 @@ export function importedFrom(text) {
   for (const match of source.matchAll(/^import\s+(?:type\s+)?\{([^}]*)\}\s+from\s+['"]([^'"]+)['"]/gmu)) {
     for (const entry of match[1].split(',')) {
       const alias = entry.trim().split(/\s+as\s+/u)
-      const name = (alias[1] ?? alias[0])?.trim()
+      // A mixed `import { A, type B }` carries the same `type` marker a
+      // re-export does; the declaration file normally writes the whole list
+      // as `import type`, but the per-entry form is legal too.
+      const name = (alias[1] ?? alias[0])?.replace(/^type\s+/u, '').trim()
       if (name !== undefined && name.length > 0) sources.set(name, match[2])
     }
   }
@@ -249,8 +252,12 @@ export function reExportedFrom(text) {
   for (const match of source.matchAll(/^export\s*(?:type\s+)?\{([^}]*)\}\s*(?:from\s+['"]([^'"]+)['"])?/gmu)) {
     for (const entry of match[1].split(',')) {
       const alias = entry.trim().split(/\s+as\s+/u)
-      const local = alias[0]?.trim()
-      const exported = (alias[1] ?? alias[0])?.trim()
+      // A mixed `export { Button, type ButtonProps }` marks each type entry
+      // with `type `; the exported name is `ButtonProps`, not `type
+      // ButtonProps`. Keeping the marker recorded a pseudo-symbol that could
+      // never resolve and left the real type signature outside the snapshot.
+      const local = alias[0]?.replace(/^type\s+/u, '').trim()
+      const exported = (alias[1] ?? alias[0])?.replace(/^type\s+/u, '').trim()
       if (local === undefined || local.length === 0 || exported === undefined || exported.length === 0) continue
       edges.set(exported, { local, specifier: match[2] })
     }
@@ -463,8 +470,22 @@ function signatureOf(packages, file, name, memo, reads) {
   const cached = memo.get(key)
   if (cached !== undefined) return cached
   const found = resolveSignature(packages, file, name, reads, new Set())
-  memo.set(key, found)
-  return found
+  const normalized = found === UNRESOLVED || found.startsWith('<') ? found : stripPrivateMembers(found)
+  memo.set(key, normalized)
+  return normalized
+}
+
+/**
+ * A class's private members are implementation, not contract: they are not
+ * callable or readable by a consumer, and their names/types change without a
+ * public break. The emitted `.d.ts` still carries them, so the snapshot would
+ * otherwise report a public-API change for an internal field rename.
+ * @param text - one normalized declaration.
+ * @returns the declaration without private class members.
+ */
+function stripPrivateMembers(text) {
+  if (!/\bclass\b/u.test(text)) return text
+  return text.replace(/\bprivate (?:readonly )?[^;{}]*?;\s*/gu, '')
 }
 
 /**
@@ -587,18 +608,27 @@ export function surfaceScope(current, skipped = new Map()) {
  * source would demand a re-record after every internal edit, and `--update`
  * would become routine.
  *
- * The source side reuses the repo's own {@link newestSourceMtime}, so "stale"
- * means here what it means to the launch preflight; the declaration side uses
- * the files THIS run read, because those are the bytes being judged (a
- * declaration the gate never reads cannot mislead it).
+ * The source side reuses the repo's own {@link newestSourceMtime}, limited to
+ * the files a declaration can be emitted from: a CSS or prose edit under
+ * `src/` must not make the type surface stale. The declaration side uses the
+ * files THIS run read, because those are the bytes being judged (a declaration
+ * the gate never reads cannot mislead it).
+ *
+ * An incremental `tsc -b` may leave an unchanged `.d.ts` at its old mtime
+ * after a source edit whose declarations did not change. Its
+ * `lib/tsconfig.tsbuildinfo` is the record that the project was checked after
+ * that edit; counting it as the artifact time keeps a warm build from looking
+ * stale (the cold `--force` build remains the way to refresh a declaration
+ * whose content did change).
  * @param root - the workspace root.
  * @param reads - the declaration files the run read (see {@link collectSurfaces}).
  * @returns one entry per stale package, naming the newest declaration read.
  */
 export function staleSurfaces(root, reads) {
+  const DECLARATION_SOURCE = /\.(?:ts|tsx|mts|cts|json)$/u
   const stale = []
   for (const dir of publishablePackages(root)) {
-    const source = newestSourceMtime(join(root, dir))
+    const source = newestSourceMtime(join(root, dir), (file) => DECLARATION_SOURCE.test(file))
     if (source === undefined) continue
     const prefix = join(root, dir) + sep
     const own = [...reads].filter((file) => file.startsWith(prefix))
@@ -606,7 +636,10 @@ export function staleSurfaces(root, reads) {
     const newest = own
       .map((file) => ({ file, at: statSync(file).mtimeMs }))
       .reduce((best, entry) => (entry.at > best.at ? entry : best))
-    if (source > newest.at + STALE_ENTRY_GRACE_MS) {
+    const buildInfo = join(root, dir, 'lib', 'tsconfig.tsbuildinfo')
+    const builtAt = existsSync(buildInfo) ? statSync(buildInfo).mtimeMs : 0
+    const artifactAt = Math.max(newest.at, builtAt)
+    if (source > artifactAt + STALE_ENTRY_GRACE_MS) {
       const manifest = JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8'))
       stale.push({ name: manifest.name ?? dir, file: relative(root, newest.file), source, declaration: newest.at })
     }

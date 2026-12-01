@@ -62,7 +62,7 @@ export { InboxApp, inboxDeclaration, INBOX_CALLS, INBOX_CAPABILITIES, buildSourc
 export type {
   AddManualLinkArgs, AddSourceArgs, ClearEntriesArgs, FavoriteArgs, InboxAppOptions, ListEntriesArgs, ListGroupsArgs,
   MarkArgs, MarkSourceReadArgs, RefreshArgs, RefreshSummary, SaveToNoteArgs, SaveToTaskArgs, SetSettingsArgs, SourcePatch,
-  StartTask, UpdateSourceArgs,
+  SetNeedReadArgs, StartTask, UpdateSourceArgs,
 } from './app.ts'
 export { InboxRepository, DOCUMENT_SCOPE } from './repository.ts'
 export type { InboxStorePort } from './repository.ts'
@@ -70,7 +70,7 @@ export { fetchPageMeta, fetchText, pullSource } from './refresh.ts'
 export type { FetchImpl, FetchResponseLike, PullOptions, PullResult } from './refresh.ts'
 export {
   DEFAULT_GROUP_SIZE, DEFAULT_SETTINGS, emptyDocument, groupEntries, MAX_GROUP_SIZE, parseFeed, parseGitHubReleasesHtml,
-  parseOpml, queryEntries, applyRetention,
+  parseOpml, queryEntries, applyRetention, effectiveNeedRead, migrateInboxDocument,
 } from './model.ts'
 export type {
   Entry, EntryCounts, EntryGroup, EntrySummary, InboxDocument, InboxSettings, InboxView, ListEntriesResult,

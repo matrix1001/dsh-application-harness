@@ -52,9 +52,8 @@ describe('application conversation target', () => {
       create: vi.fn(async () => ({ workspaceId: 'w-app', path: '/home/u/dsh-workspaces/app-conversation/p' })),
     }
     const remote = {
-      registerAppConversation: vi.fn(async () => ({ ok: true as const, value: true })),
-      setAppConversationContext: vi.fn(async () => ({ ok: true as const, value: true })),
-      prepareAppConversationWorkspace: vi.fn(async () => ({ ok: true as const, value: '/prepared/app-conversation' })),
+      setAppConversationContext: vi.fn(async () => ({ ok: true as const, value: 'page-1' })),
+      ensureConversationWorkspace: vi.fn(async () => ({ ok: true as const, value: '/prepared/app-conversation' })),
     }
     const service = createAppConversation({ sessions, workspaces, remote, preferences: prefs })
 
@@ -63,7 +62,7 @@ describe('application conversation target', () => {
     const reference = await service.setup(' /home/u/dsh-workspaces/app-conversation/p ')
 
     expect(reference).toBe(retained)
-    expect(remote.prepareAppConversationWorkspace).toHaveBeenCalledWith('/home/u/dsh-workspaces/app-conversation/p')
+    expect(remote.ensureConversationWorkspace).toHaveBeenCalled()
     expect(workspaces.create).toHaveBeenCalledWith({ path: '/prepared/app-conversation' })
     expect(sessions.create).toHaveBeenCalledWith({
       workspaceId: 'w-app',
@@ -71,7 +70,6 @@ describe('application conversation target', () => {
       agentPreset: 'standard',
     })
     expect(prefs.value.appConversation).toEqual({ workspaceId: 'w-app', sessionId: 's-app' })
-    expect(remote.registerAppConversation).toHaveBeenCalledWith('s-app')
     expect(remote.setAppConversationContext).toHaveBeenCalledWith('s-app', page)
     expect(service.target()).toEqual({ workspaceId: 'w-app', sessionId: 's-app' })
 
@@ -95,8 +93,7 @@ describe('application conversation target', () => {
       retain: vi.fn(() => retained),
     }
     const remote = {
-      registerAppConversation: vi.fn(async () => ({ ok: true as const, value: true })),
-      setAppConversationContext: vi.fn(async () => ({ ok: true as const, value: true })),
+      setAppConversationContext: vi.fn(async () => ({ ok: true as const, value: 'page-1' })),
     }
     const service = createAppConversation({ sessions, workspaces: undefined, remote, preferences: prefs })
     const page: AppConversationPage = { appId: 'disk-analysis', label: 'Disk analysis' }
@@ -105,7 +102,6 @@ describe('application conversation target', () => {
 
     expect(reference).toBe(retained)
     expect(sessions.retain).toHaveBeenCalledWith('s-app', { source: 'applicationHarnessConversation', facets: { conversation: true } })
-    expect(remote.registerAppConversation).toHaveBeenCalledWith('s-app')
     expect(remote.setAppConversationContext).toHaveBeenCalledWith('s-app', page)
   })
 
@@ -113,7 +109,7 @@ describe('application conversation target', () => {
     const prefs = preferences()
     prefs.set({ appConversation: { workspaceId: 'w-app', sessionId: 's-app' } })
     const sessions = { create: vi.fn(), retain: vi.fn(() => session()) }
-    const remote = { clearAppConversation: vi.fn(async () => ({ ok: true as const, value: true })) }
+    const remote = {}
     const workspaces = {
       create: vi.fn(),
       list: { getSnapshot: () => ({ archivedSessionIds: ['s-app'] }) },
@@ -122,7 +118,6 @@ describe('application conversation target', () => {
     expect(service.targets()).toEqual([])
     await expect(service.open()).resolves.toBeUndefined()
     expect(sessions.retain).not.toHaveBeenCalled()
-    expect(remote.clearAppConversation).not.toHaveBeenCalled()
     expect(prefs.value.appConversation).toBeUndefined()
     expect(prefs.value.appConversations).toEqual([{ workspaceId: 'w-app', sessionId: 's-app' }])
   })
@@ -138,7 +133,7 @@ describe('application conversation target', () => {
     })
     const retained = session()
     const sessions = { create: vi.fn(), retain: vi.fn(() => retained) }
-    const remote = { clearAppConversation: vi.fn(async () => ({ ok: true as const, value: true })) }
+    const remote = {}
     const workspaces = {
       create: vi.fn(),
       list: { getSnapshot: () => ({ archivedSessionIds: ['s-archived'] }) },
@@ -146,7 +141,6 @@ describe('application conversation target', () => {
     const service = createAppConversation({ sessions, workspaces, remote, preferences: prefs })
     await expect(service.open()).resolves.toBe(retained)
     expect(sessions.retain).toHaveBeenCalledWith('s-live', { source: 'applicationHarnessConversation', facets: { conversation: true } })
-    expect(remote.clearAppConversation).not.toHaveBeenCalled()
     expect(service.target()?.sessionId).toBe('s-live')
   })
 
@@ -161,14 +155,13 @@ describe('application conversation target', () => {
     })
     const retained = session()
     const sessions = { create: vi.fn(), retain: vi.fn(() => retained) }
-    const remote = { clearAppConversation: vi.fn(async () => { throw new Error('host unavailable') }) }
+    const remote = {}
     const workspaces = {
       create: vi.fn(),
       list: { getSnapshot: () => ({ archivedSessionIds: ['s-archived'] }) },
     }
     const service = createAppConversation({ sessions, workspaces, remote, preferences: prefs })
     await expect(service.select('s-archived')).resolves.toBeUndefined()
-    expect(remote.clearAppConversation).not.toHaveBeenCalled()
     expect(service.targets().map(target => target.sessionId)).toEqual(['s-live'])
     expect(service.target()?.sessionId).toBe('s-live')
   })
@@ -183,7 +176,7 @@ describe('application conversation target', () => {
       ],
     })
     const sessions = { create: vi.fn(async () => 's-new'), retain: vi.fn(() => session()) }
-    const remote = { clearAppConversation: vi.fn(async () => ({ ok: true as const, value: true })) }
+    const remote = {}
     const workspaces = {
       create: vi.fn(),
       list: { getSnapshot: () => ({ archivedSessionIds: ['s-app'] }) },
@@ -194,7 +187,6 @@ describe('application conversation target', () => {
     expect(service.target()?.sessionId).toBe('s-new')
     expect(service.targets().map(target => target.sessionId)).toEqual(['s-live', 's-new'])
     expect(prefs.value.appConversations).toContainEqual({ workspaceId: 'w-app', sessionId: 's-app' })
-    expect(remote.clearAppConversation).not.toHaveBeenCalled()
   })
 
   it('forgets a target whose Session no longer retains', async () => {
@@ -204,11 +196,8 @@ describe('application conversation target', () => {
       create: vi.fn(),
       retain: vi.fn(() => { throw new Error('session is gone') }),
     }
-    const clearAppConversation = vi.fn(async () => { throw new Error('host is gone') })
-    const service = createAppConversation({ sessions, workspaces: undefined, remote: { clearAppConversation }, preferences: prefs })
+    const service = createAppConversation({ sessions, workspaces: undefined, remote: {}, preferences: prefs })
     await expect(service.open()).resolves.toBeUndefined()
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(clearAppConversation).toHaveBeenCalled()
     expect(prefs.value.appConversation).toBeUndefined()
   })
 
@@ -226,12 +215,11 @@ describe('application conversation target', () => {
     prefs.set({ appConversation: { workspaceId: 'w-app', sessionId: 's-app' } })
     const sessions = { create: vi.fn(), retain: vi.fn(() => session()) }
     const remote = {
-      registerAppConversation: vi.fn(async () => { throw new Error('bridge unavailable') }),
       setAppConversationContext: vi.fn(async () => { throw new Error('context unavailable') }),
     }
     const service = createAppConversation({ sessions, workspaces: undefined, remote, preferences: prefs })
     await expect(service.open()).resolves.toBeDefined()
-    await expect(service.setPage({ appId: 'workbook', label: 'Workbook' })).resolves.toBeUndefined()
+    await expect(service.setPage({ appId: 'workbook', label: 'Workbook' })).resolves.toBeNull()
   })
 
   it('forgets a half-made target when the Session cannot be retained after setup', async () => {
@@ -241,8 +229,9 @@ describe('application conversation target', () => {
       retain: vi.fn(() => { throw new Error('cannot bind') }),
     }
     const workspaces = { create: vi.fn(async () => ({ workspaceId: 'w-app', path: '/tmp/ws' })) }
-    const service = createAppConversation({ sessions, workspaces, remote: {}, preferences: prefs })
-    await expect(service.setup('/tmp/ws')).rejects.toThrow(/cannot bind/u)
+    const remote = { ensureConversationWorkspace: vi.fn(async () => ({ ok: true as const, value: '/tmp/ws' })) }
+    const service = createAppConversation({ sessions, workspaces, remote, preferences: prefs })
+    await expect(service.setup()).rejects.toThrow(/cannot bind/u)
     expect(prefs.value.appConversation).toBeUndefined()
   })
 
@@ -250,8 +239,9 @@ describe('application conversation target', () => {
     const prefs = preferences()
     const sessions = { create: vi.fn(async () => 's-1'), retain: vi.fn(() => { throw new Error('gone') }) }
     const workspaces = { create: vi.fn(async () => ({ workspaceId: 'w', path: '/tmp/ws' })) }
-    const service = createAppConversation({ sessions, workspaces, remote: {}, preferences: prefs })
-    await expect(service.setup('/tmp/ws')).rejects.toThrow(/gone/u)
+    const remote = { ensureConversationWorkspace: vi.fn(async () => ({ ok: true as const, value: '/tmp/ws' })) }
+    const service = createAppConversation({ sessions, workspaces, remote, preferences: prefs })
+    await expect(service.setup()).rejects.toThrow(/gone/u)
     expect(service.target()).toBeUndefined()
   })
 
@@ -263,7 +253,7 @@ describe('application conversation target', () => {
       retain: vi.fn(() => session()),
     }
     const workspaces = { create: vi.fn(async () => ({ workspaceId: 'w-app', path: '/tmp/ws' })) }
-    const remote = { registerAppConversation: vi.fn(async () => ({ ok: true as const, value: true })), setAppConversationContext: vi.fn(async () => ({ ok: true as const, value: true })) }
+    const remote = { ensureConversationWorkspace: vi.fn(async () => ({ ok: true as const, value: '/tmp/ws' })), setAppConversationContext: vi.fn(async () => ({ ok: true as const, value: 'page-1' })) }
     const service = createAppConversation({ sessions, workspaces, remote, preferences: prefs })
     await service.setup('/tmp/ws')
     await service.create()
@@ -279,22 +269,21 @@ describe('application conversation target', () => {
   it('reports a workspace directory that cannot be prepared before registering it', async () => {
     const prefs = preferences()
     const workspaces = { create: vi.fn(async () => ({ workspaceId: 'w-app', path: '/prepared' })) }
-    const remote = { prepareAppConversationWorkspace: vi.fn(async () => ({ ok: false as const })) }
+    const remote = { ensureConversationWorkspace: vi.fn(async () => ({ ok: false as const })) }
     const service = createAppConversation({ sessions: { create: vi.fn(), retain: vi.fn() }, workspaces, remote, preferences: prefs })
-    await expect(service.setup('/missing/path')).rejects.toThrow(/could not be prepared/u)
+    await expect(service.setup()).rejects.toThrow(/could not be prepared/u)
     expect(workspaces.create).not.toHaveBeenCalled()
     expect(prefs.value.appConversation).toBeUndefined()
   })
 
-  it('requires a workspace controller and a non-empty path for setup', async () => {
+  it('requires a workspace controller for setup', async () => {
     const service = createAppConversation({
       sessions: { create: vi.fn(), retain: vi.fn() },
       workspaces: undefined,
       remote: {},
       preferences: preferences(),
     })
-    await expect(service.setup('   ')).rejects.toThrow(/empty/u)
-    await expect(service.setup('/tmp/ws')).rejects.toThrow(/workspace controller/u)
+    await expect(service.setup()).rejects.toThrow(/workspace controller/u)
   })
 
   it('restores host-marked Sessions, hides archived ones and clears deleted targets', async () => {
@@ -315,7 +304,7 @@ describe('application conversation target', () => {
       list: {
         getSnapshot: () => ({
           archivedSessionIds: ['s-archived'],
-          workspaces: [
+          items: [
             { workspaceId: 'w-host', sessionIds: ['s-host'] },
             { workspaceId: 'w-app', sessionIds: ['s-archived'] },
           ],
@@ -323,8 +312,7 @@ describe('application conversation target', () => {
       },
     }
     const remote = {
-      appConversations: vi.fn(async () => ({ ok: true as const, value: ['s-host', 's-deleted'] })),
-      clearAppConversation: vi.fn(async () => ({ ok: true as const, value: true })),
+      appAreaSessions: vi.fn(async () => ({ ok: true as const, value: { conversations: ['s-host', 's-deleted'], development: [] } })),
     }
     const service = createAppConversation({ sessions, workspaces, remote, preferences: prefs })
     await service.reconcile()
@@ -334,31 +322,6 @@ describe('application conversation target', () => {
     ])
     expect(service.targets()).toEqual([{ workspaceId: 'w-host', sessionId: 's-host' }])
     expect(service.target()?.sessionId).toBe('s-host')
-    expect(remote.clearAppConversation).toHaveBeenCalledWith('s-deleted')
-    expect(remote.clearAppConversation).not.toHaveBeenCalledWith('s-archived')
-  })
-
-  it('does not keep a Session the host refuses to register', async () => {
-    const prefs = preferences()
-    prefs.set({
-      appConversation: { workspaceId: 'w-app', sessionId: 's-app' },
-      appConversations: [{ workspaceId: 'w-app', sessionId: 's-app' }],
-    })
-    const sessions = {
-      create: vi.fn(async () => 's-new'),
-      retain: vi.fn(() => session()),
-      list: { getSnapshot: () => ({ byId: { 's-app': { sessionId: 's-app' } } }) },
-    }
-    const remote = {
-      registerAppConversation: vi.fn(async () => ({ ok: true as const, value: false })),
-      clearAppConversation: vi.fn(async () => ({ ok: true as const, value: true })),
-    }
-    const service = createAppConversation({ sessions, workspaces: undefined, remote, preferences: prefs })
-    await expect(service.create()).rejects.toThrow(/refused/u)
-    expect(service.select).toBeTypeOf('function')
-    await expect(service.select('s-app')).resolves.toBeUndefined()
-    expect(remote.clearAppConversation).toHaveBeenCalled()
-    await expect(service.open()).resolves.toBeUndefined()
   })
 
   it('reconciles host-marked Sessions without dropping remembered ones', async () => {
@@ -385,7 +348,7 @@ describe('application conversation target', () => {
       list: {
         getSnapshot: () => ({
           archivedSessionIds: ['s-archived'],
-          workspaces: [
+          items: [
             { workspaceId: 'w-host', sessionIds: ['s-host'] },
             { workspaceId: 'w-archived', sessionIds: ['s-archived'] },
           ],
@@ -393,8 +356,7 @@ describe('application conversation target', () => {
       },
     }
     const remote = {
-      appConversations: vi.fn(async () => ({ ok: true as const, value: ['s-host', 's-archived', 's-missing'] })),
-      clearAppConversation: vi.fn(async () => ({ ok: true as const, value: true })),
+      appAreaSessions: vi.fn(async () => ({ ok: true as const, value: { conversations: ['s-host', 's-archived', 's-missing'], development: [] } })),
     }
     const service = createAppConversation({ sessions, workspaces, remote, preferences: prefs })
     await service.reconcile()
@@ -404,11 +366,9 @@ describe('application conversation target', () => {
       { workspaceId: 'w-keep', sessionId: 's-keep' },
     ])
     expect(service.target()?.sessionId).toBe('s-keep')
-    expect(remote.clearAppConversation).toHaveBeenCalledWith('s-missing')
-    expect(remote.clearAppConversation).not.toHaveBeenCalledWith('s-keep')
   })
 
-  it('resolves a restored Workspace from the byId snapshot and skips an unknown one', async () => {
+  it('resolves a restored Workspace from the items snapshot and skips an unknown one', async () => {
     const prefs = preferences()
     prefs.set({})
     const sessions = {
@@ -421,13 +381,12 @@ describe('application conversation target', () => {
       list: {
         getSnapshot: () => ({
           archivedSessionIds: [],
-          byId: { 'w-by': { workspaceId: 'w-by', sessionIds: ['s-by'] } },
+          items: [{ workspaceId: 'w-by', sessionIds: ['s-by'] }],
         }),
       },
     }
     const remote = {
-      appConversations: vi.fn(async () => ({ ok: true as const, value: ['s-by', 's-loose'] })),
-      clearAppConversation: vi.fn(async () => ({ ok: true as const, value: true })),
+      appAreaSessions: vi.fn(async () => ({ ok: true as const, value: { conversations: ['s-by', 's-loose'], development: [] } })),
     }
     const service = createAppConversation({ sessions, workspaces, remote, preferences: prefs })
     await service.reconcile()
@@ -440,16 +399,14 @@ describe('application conversation target', () => {
     const sessions = { create: vi.fn(), retain: vi.fn() }
     const workspaces = {
       create: vi.fn(),
-      list: { getSnapshot: () => ({ archivedSessionIds: [], workspaces: [{ workspaceId: 'w-host', sessionIds: ['s-host'] }] }) },
+      list: { getSnapshot: () => ({ archivedSessionIds: [], items: [{ workspaceId: 'w-host', sessionIds: ['s-host'] }] }) },
     }
     const remote = {
-      appConversations: vi.fn(async () => ({ ok: true as const, value: ['s-host'] })),
-      clearAppConversation: vi.fn(async () => ({ ok: true as const, value: true })),
+      appAreaSessions: vi.fn(async () => ({ ok: true as const, value: { conversations: ['s-host'], development: [] } })),
     }
     const service = createAppConversation({ sessions, workspaces, remote, preferences: prefs })
     await service.reconcile()
     expect(prefs.value.appConversations).toEqual([{ workspaceId: 'w-host', sessionId: 's-host' }])
-    expect(remote.clearAppConversation).not.toHaveBeenCalled()
   })
 
   it('removes a remembered target the host lists but the platform no longer has', async () => {
@@ -457,14 +414,12 @@ describe('application conversation target', () => {
     prefs.set({ appConversations: [{ workspaceId: 'w', sessionId: 's-gone' }] })
     const sessions = { create: vi.fn(), retain: vi.fn(), list: { getSnapshot: () => ({ byId: {} }) } }
     const remote = {
-      appConversations: vi.fn(async () => ({ ok: true as const, value: ['s-gone'] })),
-      clearAppConversation: vi.fn(async () => ({ ok: true as const, value: true })),
+      appAreaSessions: vi.fn(async () => ({ ok: true as const, value: { conversations: ['s-gone'], development: [] } })),
     }
     const service = createAppConversation({ sessions, workspaces: undefined, remote, preferences: prefs })
     await service.reconcile()
     expect(prefs.value.appConversations).toEqual([])
     expect(service.target()).toBeUndefined()
-    expect(remote.clearAppConversation).toHaveBeenCalledWith('s-gone')
   })
 
   it('switches the active target to a surviving one when the old one is deleted', async () => {
@@ -482,8 +437,7 @@ describe('application conversation target', () => {
       list: { getSnapshot: () => ({ byId: { 's-live': { sessionId: 's-live' } } }) },
     }
     const remote = {
-      appConversations: vi.fn(async () => ({ ok: true as const, value: ['s-live', 's-gone'] })),
-      clearAppConversation: vi.fn(async () => ({ ok: true as const, value: true })),
+      appAreaSessions: vi.fn(async () => ({ ok: true as const, value: { conversations: ['s-live', 's-gone'], development: [] } })),
     }
     const service = createAppConversation({ sessions, workspaces: undefined, remote, preferences: prefs })
     await service.reconcile()
@@ -501,9 +455,9 @@ describe('application conversation target', () => {
     }
     const workspaces = {
       create: vi.fn(),
-      list: { getSnapshot: () => ({ byId: { 'w-known': { workspaceId: 'w-known' } } }) },
+      list: { getSnapshot: () => ({ items: [{ workspaceId: 'w-known', sessionIds: [] }] }) },
     }
-    const remote = { appConversations: vi.fn(async () => ({ ok: true as const, value: ['s-known'] })) }
+    const remote = { appAreaSessions: vi.fn(async () => ({ ok: true as const, value: { conversations: ['s-known'], development: [] } })) }
     const service = createAppConversation({ sessions, workspaces, remote, preferences: prefs })
     await service.reconcile()
     expect(prefs.value.appConversations).toEqual([{ workspaceId: 'w-known', sessionId: 's-known' }])
@@ -525,7 +479,7 @@ describe('application conversation target', () => {
     const service = createAppConversation({
       sessions,
       workspaces: undefined,
-      remote: { appConversations: async () => ({ ok: false }) },
+      remote: { appAreaSessions: async () => ({ ok: false }) },
       preferences: prefs,
     })
     await service.reconcile()
@@ -539,12 +493,11 @@ describe('application conversation target', () => {
       appConversations: [{ workspaceId: 'w', sessionId: 's-archived' }],
     })
     const sessions = { create: vi.fn(), retain: vi.fn(() => session()) }
-    const remote = { clearAppConversation: vi.fn() }
+    const remote = {}
     const workspaces = { create: vi.fn(), list: { getSnapshot: () => ({ archivedSessionIds: ['s-archived'] }) } }
     const service = createAppConversation({ sessions, workspaces, remote, preferences: prefs })
     await expect(service.create()).rejects.toThrow(/archived/u)
     await expect(service.open()).resolves.toBeUndefined()
-    expect(remote.clearAppConversation).not.toHaveBeenCalled()
     expect(prefs.value.appConversations).toEqual([{ workspaceId: 'w', sessionId: 's-archived' }])
   })
 
@@ -555,7 +508,7 @@ describe('application conversation target', () => {
     const service = createAppConversation({
       sessions,
       workspaces: undefined,
-      remote: { appConversations: async () => ({ ok: true, value: [] }) },
+      remote: { appAreaSessions: async () => ({ ok: true, value: { conversations: [], development: [] } }) },
       preferences: prefs,
     })
     await expect(service.setContextEnabled(false)).resolves.toBeUndefined()
@@ -563,13 +516,75 @@ describe('application conversation target', () => {
     expect(prefs.value.appConversations).toEqual([{ workspaceId: 'w', sessionId: 's-1' }])
   })
 
-  it('fails setup when the host refuses to register the Session', async () => {
+  it('forgets a newly created target when retaining it fails', async () => {
     const prefs = preferences()
-    const sessions = { create: vi.fn(async () => 's-app'), retain: vi.fn(() => session()) }
-    const workspaces = { create: vi.fn(async () => ({ workspaceId: 'w-app', path: '/tmp/ws' })) }
-    const remote = { registerAppConversation: vi.fn(async () => ({ ok: true as const, value: false })) }
-    const service = createAppConversation({ sessions, workspaces, remote, preferences: prefs })
-    await expect(service.setup('/tmp/ws')).rejects.toThrow(/refused/u)
-    expect(prefs.value.appConversation).toBeUndefined()
+    const retained = session()
+    const sessions = {
+      create: vi.fn(async () => 's-new'),
+      retain: vi.fn()
+        .mockReturnValueOnce(retained)
+        .mockImplementationOnce(() => { throw new Error('gone') }),
+    }
+    const workspaces = { create: vi.fn(async () => ({ workspaceId: 'w', path: '/tmp/ws' })) }
+    const service = createAppConversation({
+      sessions,
+      workspaces,
+      remote: { ensureConversationWorkspace: async () => ({ ok: true as const, value: '/tmp/ws' }) },
+      preferences: prefs,
+    })
+    await service.setup()
+    await expect(service.create()).rejects.toThrow(/gone/u)
+    expect(service.target()).toBeUndefined()
   })
+
+  it('rejects setup when the composition cannot ensure a directory', async () => {
+    const prefs = preferences()
+    const service = createAppConversation({
+      sessions: { create: vi.fn(), retain: vi.fn() },
+      workspaces: { create: vi.fn(async () => ({ workspaceId: 'w', path: '/tmp/ws' })) },
+      remote: {},
+      preferences: prefs,
+    })
+    await expect(service.setup()).rejects.toThrow(/workspace is unavailable/u)
+  })
+
+  it('ignores a rejected host list and duplicate host entries during reconcile', async () => {
+    const prefs = preferences()
+    const rejected = createAppConversation({
+      sessions: { create: vi.fn(), retain: vi.fn() },
+      workspaces: undefined,
+      remote: { appAreaSessions: async () => { throw new Error('offline') } },
+      preferences: prefs,
+    })
+    await expect(rejected.reconcile()).resolves.toBeUndefined()
+    const duplicated = createAppConversation({
+      sessions: { create: vi.fn(async () => 's-1'), retain: vi.fn(() => session()) },
+      workspaces: { create: vi.fn(async () => ({ workspaceId: 'w', path: '/tmp/ws' })) },
+      remote: {
+        ensureConversationWorkspace: async () => ({ ok: true as const, value: '/tmp/ws' }),
+        appAreaSessions: async () => ({ ok: true as const, value: { conversations: ['s-1', 's-1'], development: [] } }),
+      },
+      preferences: prefs,
+    })
+    await duplicated.setup()
+    await duplicated.reconcile()
+    expect(prefs.value.appConversations?.length).toBe(1)
+  })
+
+  it('clears the page pointer when the host answers null', async () => {
+    const prefs = preferences()
+    const service = createAppConversation({
+      sessions: { create: vi.fn(async () => 's-app'), retain: vi.fn(() => session()) },
+      workspaces: { create: vi.fn(async () => ({ workspaceId: 'w', path: '/tmp/ws' })) },
+      remote: {
+        ensureConversationWorkspace: async () => ({ ok: true as const, value: '/tmp/ws' }),
+        setAppConversationContext: async () => ({ ok: true as const, value: null }),
+      },
+      preferences: prefs,
+    })
+    await service.setup()
+    await service.setPage({ appId: 'workbook', label: 'Workbook' })
+    expect(service.pageId()).toBeUndefined()
+  })
+
 })

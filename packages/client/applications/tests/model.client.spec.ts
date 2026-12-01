@@ -12,9 +12,9 @@ import type {
 import {
   STATUS_KEYS, callerLabel, callerText, capabilityNeeds, confirmationSentence, covers, describeNeed, displayDescription, displayName,
   dropIndexAt, grantedTo, hasPage, hasSettings, historyInto, isCapabilityNeed, moveApplicationBy, moveIdBefore,
-  composerPlaceholder, dockNeedsAnswer, dockStatusOf, onboardingPending, sameCaller, splitPinnedTabs, statusOf, statusView,
+  composerPlaceholder, dockNeedsAnswer, dockStatusOf, firstUnseenPendingSession, onboardingPending, sameCaller, splitPinnedTabs, statusOf, statusView,
 } from '../src/client/model.ts'
-import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ApplicationsState } from '../src/client/shell.ts'
 import { reasonLabel } from '../src/client/reason.ts'
 
@@ -111,6 +111,18 @@ describe('application-area session attention', () => {
     expect(dockNeedsAnswer(targets, new Map([['s1', {}]]))).toBe(false)
     expect(dockNeedsAnswer(targets, new Map([['other', { pendingInteraction: {} }]]))).toBe(false)
     expect(dockNeedsAnswer([], new Map([['s1', { pendingInteraction: {} }]]))).toBe(false)
+  })
+
+  it('finds a pending Session that is not the one already on screen', () => {
+    const targets = [{ sessionId: 'a' }, { sessionId: 'b' }]
+    const waiting = new Map([['a', { pendingInteraction: {} }], ['b', { pendingInteraction: {} }]])
+    expect(firstUnseenPendingSession(targets, waiting)).toBe('a')
+    expect(firstUnseenPendingSession(targets, waiting, 'a')).toBe('b')
+    expect(firstUnseenPendingSession(targets, waiting, 'b')).toBe('a')
+    // The displayed Session owns the card already; only unseen ones surface.
+    expect(firstUnseenPendingSession([{ sessionId: 'c' }], waiting, 'c')).toBeUndefined()
+    // A status without a pending question is not attention.
+    expect(firstUnseenPendingSession(targets, new Map([['a', {}]]))).toBeUndefined()
   })
 })
 
@@ -237,8 +249,8 @@ describe('caller identity', () => {
     expect(callerText({ kind: 'ai', sessionId: 's-1' }, apps, views, t)).toBe('caller.aiSession')
     expect(callerText({ kind: 'app', appId: 'workbook' }, apps, views, t)).toBe('caller.app')
     expect(callerText({ kind: 'background', appId: 'workbook' }, apps, views, t)).toBe('caller.background')
-    const request = (capability: string): { id: string; caller: { kind: 'app'; appId: string }; capability: string; reason: string; at: string } => ({
-      id: 'c1', caller: { kind: 'app', appId: 'git-read' }, capability, reason: 'raw', at: '2026-01-01T00:00:00.000Z',
+    const request = (capability: string): { id: string; caller: { kind: 'app'; appId: string }; capability: string; reason: string; interaction: { kind: 'page'; clientId: string; pageId: string }; at: string } => ({
+      id: 'c1', caller: { kind: 'app', appId: 'git-read' }, capability, reason: 'raw', interaction: { kind: 'page', clientId: 'peer-1', pageId: 'page-1' }, at: '2026-01-01T00:00:00.000Z',
     })
     expect(confirmationSentence(request('workbook#write'), apps, views, t)).toBe('confirm.callOp')
     expect(confirmationSentence(request('capability:storage'), apps, views, t)).toBe('confirm.useCapability')

@@ -1,33 +1,37 @@
 /**
  * Shared tsdown preset for UI plugin client bundles. Emits a closure-factory
- * artifact: the bundle calls window.__ModuleLoader__.load({id, factory})
+ * artifact: the bundle calls window.__ModuleLoader__.load({id, factory, meta})
  * and resolves externals through the injected require (loader module table —
  * cordis DI entities, no globals, no import map). CSS Modules are compiled by
- * lightningcss inside the bundle: importing `x.module.css` yields the
- * hashed class map, and the css text auto-injects a <style data-plugin="<id>">
- * tag at factory execution (the loader removes plugin-owned tags on unload).
- * The virtual loader registers each real stylesheet as a watch dependency.
+ * lightningcss inside the bundle: importing `x.module.css` yields the hashed
+ * class map. A client bundle's OWN stylesheets ride `meta()` as the platform
+ * 0.2.3 `stylesheets` map, so the renderer's DocumentStyles installs, updates
+ * and removes them with the module record. CSS from an inlined workspace
+ * library (chrome, object-reference) has no module record of its own: it keeps
+ * the library-qualified shared `<style data-plugin-css>` tag, updated in place
+ * when the consumer bundle re-evaluates. The virtual loader registers each
+ * real stylesheet as a watch dependency.
  *
- * **Known divergence from the checkout's `packages/client/tsdown.client.ts`**
- * (0.1.6-alpha.2, the file this one mirrors): upstream also carries the
+ * **Known divergence from the platform's `packages/client/tsdown.client.ts`**
+ * (the 0.2.3 line, the preset this one follows): upstream also carries the
  * package-local **async-chunk contract** — `chunkFileNames: 'client.[name].js'`,
  * a `banner` that adds a `chunk:` field for non-entry chunks, the
  * `require.async(...)` rewrite of dynamic imports (`asyncChunkRequirePlugin`),
  * and a `writeBundle` mtime stamp that advances the package revision after a
  * chunk-only rebuild (what `dsh-client-hmr` polls). None of that is ported
  * here, deliberately: nothing in this repo code-splits, and the eager
- * `load({ id, factory })` registration is still the whole loading contract
- * (`packages/client/modules/src/client/manifest.ts`). The purity gate below
- * therefore REFUSES a package-local dynamic import rather than emitting a
- * chunk this preset cannot name or load — port the contract before lifting
- * that rule.
+ * `load({ id, factory, meta })` registration is still the whole loading
+ * contract (the platform client module loader, `@deepseek-ai/dsh-client-modules`).
+ * The purity gate below therefore REFUSES a package-local dynamic import
+ * rather than emitting a chunk this preset cannot name or load — port the
+ * contract before lifting that rule.
  */
 import { readFile } from 'node:fs/promises'
 import { existsSync, globSync, readFileSync } from 'node:fs'
 import { isBuiltin } from 'node:module'
 import { basename, dirname, relative, resolve as resolvePath, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { UserConfig } from 'tsdown'
+import type { TsdownPlugin, UserConfig } from 'tsdown'
 import { transform } from 'lightningcss'
 
 /**
@@ -38,16 +42,11 @@ import { transform } from 'lightningcss'
 const CSS_VIRTUAL_PREFIX = '\0dsh-css:'
 const CSS_VIRTUAL_SUFFIX = '.mjs'
 
+/** The footer slot a client bundle's collected stylesheets replace before output. */
+const CSS_META_PLACEHOLDER = '__DSH_CSS_STYLESHEETS__'
+
 /** The physical stylesheet behind each emitted virtual id (kept out of the id itself). */
 const cssAssetPaths = new Map<string, string>()
-
-/**
- * Wire/type layers a client bundle may inline: browser-safe contracts
- * with no runtime identity to share (no Symbol/instanceof/singleton state).
- * Everything else under @deepseek-ai/* is either a module-table entry
- * (external) or a leak the purity gate rejects.
- */
-export const INLINE_SAFE = /^@deepseek-ai\/dsh-(session|llm|tools|brand)(\/|$)/
 
 /**
  * Vendored framework libraries: rescoped into @deepseek-ai, so the gate below
@@ -70,18 +69,13 @@ const VENDORED_LIBRARY = /^@deepseek-ai\/(cosmokit|schemastery)(\/|$)/
 const GENERATED_REMOTE = new Set(['@matrix1001/dsh-application-harness-host-bridge/remote'])
 
 /**
- * Platform subpaths a client bundle may inline because they are **constants and
- * types only** (the platform publishes them for exactly this: the route IDs and
- * wire payloads the host routes and the browser package share). The entry is a
- * PRECISE specifier, never a whole platform package: everything else a platform
- * host package exports carries runtime identity and stays external or is
- * rejected. `dsh-host-open-in-app/shared` is the open-in-app route contract
- * (`OPEN_IN_APP_APPS_ROUTE` / `OPEN_IN_APP_OPEN_ROUTE` + the two payload types)
- * that U3's directory action drives instead of re-typing the route strings.
+ * Platform subpaths a client bundle may inline because they are **types and a
+ * factory only**. The entry is a PRECISE specifier, never a whole platform
+ * package: everything else a platform host package exports carries runtime
+ * identity and stays external or is rejected.
  */
 const INLINE_PLATFORM_SUBPATHS = new Set([
-  '@deepseek-ai/dsh-host-open-in-app/shared',
-  // The rc.2 generator's remote contribution imports this precise subpath to
+  // The generator's remote contribution imports this precise subpath to
   // assemble lazy method info. It carries types and a factory only; Zod stays
   // the platform seed handled separately by the externals table.
   '@deepseek-ai/dsh-typert-protocol/remote-info',
@@ -163,8 +157,8 @@ function browserSourcePath(source: string, sourcemapPath: string): string {
  * workspace layout, so the lib half must be restated here — dropping it leaves
  * the package without lib/index.js and the host Loader cannot import its node
  * half.
- * @param id - plugin id (package name), stamped into the __ModuleLoader__.load
- * handoff and onto the injected style tags.
+ * @param id - plugin id (package name), stamped into the module loader handoff
+ * and its stylesheet metadata (or the shared style tag for inlined-library CSS).
  * @param libEntry - node-half entries, spelled at the call site so each
  * package's own tsdown.config.ts states exactly what its node half emits (a
  * preset-side glob would hide it).
@@ -190,16 +184,55 @@ export function clientBundle(
 }
 
 /**
- * The css-modules inline plugin: compiles `x.module.css` into the hashed class
- * map plus an idempotent `<style data-plugin>` injector, so the styles ride
- * the JavaScript bundle (shared by the client-bundle preset and by static
- * browser libraries whose lib product is inlined into consumer bundles).
- * @param id - the package id stamped into the style tag / tag id.
+ * Resolve a stylesheet's stable identity within its owning package: the
+ * package-relative path the platform's `meta.stylesheets` map keys on (for
+ * example `src/client/App.module.css`).
+ * @param fileId - the physical stylesheet path.
+ * @returns the package-relative path with `/` separators.
+ */
+function stylePathWithinPackage(fileId: string): string {
+  let dir = dirname(fileId)
+  for (;;) {
+    if (existsSync(resolvePath(dir, 'package.json'))) return relative(dir, fileId).split(sep).join('/')
+    const parent = dirname(dir)
+    if (parent === dir) return basename(fileId)
+    dir = parent
+  }
+}
+
+/**
+ * Options for {@link cssModulesPlugin}.
+ */
+export interface CssModulesPluginOptions {
+  /**
+   * `meta` collects the bundle's own stylesheets for the platform
+   * `meta.stylesheets` handoff (client bundles). `inject` keeps the shared-tag
+   * injector for static browser libraries whose lib product is inlined into
+   * consumer bundles (they have no module record of their own).
+   */
+  readonly mode?: 'meta' | 'inject'
+}
+
+/**
+ * The css-modules plugin: compiles `x.module.css` into the hashed class map and
+ * carries the stylesheet text beside it. In `meta` mode, the bundle's own CSS is
+ * collected for `load({ ..., meta })` — the platform renderer installs, updates
+ * and removes it with the module record. In `inject` mode (and for CSS that
+ * belongs to an inlined workspace library), it emits the shared
+ * `<style data-plugin-css>` injector, updating an existing tag in place so a
+ * re-evaluated consumer never keeps stale text.
+ * @param id - the package id stamped into the style metadata / tag id.
+ * @param options - which stylesheet handoff this build uses.
  * @returns the tsdown plugin.
  */
-export function cssModulesPlugin(id: string) {
+export function cssModulesPlugin(id: string, options: CssModulesPluginOptions = {}): TsdownPlugin {
+  const mode = options.mode ?? 'inject'
+  const stylesheets = new Map<string, string>()
   return {
     name: 'dsh-css-modules-inline',
+    buildStart() {
+      stylesheets.clear()
+    },
     resolveId(source: string, importer: string | undefined) {
       if (!source.endsWith('.module.css')) return null
       const abs = importer !== undefined ? sourceAssetPath(source, importer) : source
@@ -225,26 +258,46 @@ export function cssModulesPlugin(id: string) {
       })
       const classMap: Record<string, string> = {}
       for (const [local, exp] of Object.entries(cssExports ?? {})) classMap[local] = exp.name
+      const css = code.toString()
       // The style-tag plugin qualifier: the consumer's own id for its css, or
       // the source library's package name when the css lives under an inlined
       // workspace library (packages/client/<pkg>/src) — every consumer bundle
       // inlining chrome's shell.module.css stamps the SAME chrome-qualified
-      // tag id, so the idempotent injector yields one shared tag instead of
-      // one duplicate per consumer.
+      // tag id, so the injector yields one shared tag instead of one duplicate
+      // per consumer.
       const qualifier = cssPluginQualifier(id, fileId)
-      // One <style data-plugin> per module file; idempotent under re-evaluation.
+      if (mode === 'meta' && qualifier === id) {
+        stylesheets.set(stylePathWithinPackage(fileId), css)
+        return `export default ${JSON.stringify(classMap)};`
+      }
+      const tagId = `${qualifier}/${basename(fileId)}`
       return [
-        `const css = ${JSON.stringify(code.toString())};`,
-        `const tagId = ${JSON.stringify(`${qualifier}/${basename(fileId)}`)};`,
-        'if (typeof document !== \'undefined\' && document.querySelector(\'style[data-plugin-css=\' + JSON.stringify(tagId) + \']\') === null) {',
-        '  const tag = document.createElement(\'style\');',
-        `  tag.dataset.plugin = ${JSON.stringify(qualifier)};`,
-        '  tag.dataset.pluginCss = tagId;',
-        '  tag.textContent = css;',
-        '  document.head.appendChild(tag);',
+        `const css = ${JSON.stringify(css)};`,
+        `const tagId = ${JSON.stringify(tagId)};`,
+        'if (typeof document !== \'undefined\') {',
+        '  const existing = document.querySelector(\'style[data-plugin-css=\' + JSON.stringify(tagId) + \']\');',
+        '  if (existing === null) {',
+        '    const tag = document.createElement(\'style\');',
+        `    tag.dataset.plugin = ${JSON.stringify(qualifier)};`,
+        '    tag.dataset.pluginCss = tagId;',
+        '    tag.textContent = css;',
+        '    document.head.appendChild(tag);',
+        '  } else if (existing.textContent !== css) {',
+        '    existing.textContent = css;',
+        '  }',
         '}',
         `export default ${JSON.stringify(classMap)};`,
       ].join('\n')
+    },
+    generateBundle(_outputOptions, bundle) {
+      if (mode !== 'meta') return
+      const stylesheetsLiteral = `{${[...stylesheets]
+        .map(([path, css]) => `${JSON.stringify(path)}:{text:()=>${JSON.stringify(css)}}`)
+        .join(',')}}`
+      for (const output of Object.values(bundle)) {
+        if (output.type !== 'chunk' || !output.code.includes(CSS_META_PLACEHOLDER)) continue
+        output.code = output.code.replace(CSS_META_PLACEHOLDER, stylesheetsLiteral)
+      }
     },
   }
 }
@@ -413,6 +466,11 @@ function clientConfig(id: string, entry: string, clientExternal: readonly string
     // Plugin code is fetched outside Vite's module graph, so its own bundle
     // must carry the TS/TSX mapping consumed by browser profiling tools.
     sourcemap: true,
+    // The platform serves these bundles with gzip level 1; the shipped bytes
+    // and the browser's parse cost both benefit from minification, and the
+    // source map keeps the mapped sources readable. Comments/whitespace are
+    // the bulk of the unminified artifact.
+    minify: true,
     clean: false,
     // tsdown auto-externalizes package dependencies; anything NOT in the
     // loader module table must inline instead (wire/type layers, clsx — every
@@ -440,7 +498,7 @@ function clientConfig(id: string, entry: string, clientExternal: readonly string
       'import.meta.env.MODE': JSON.stringify(process.env.NODE_ENV ?? 'production'),
       'import.meta.env': JSON.stringify({ MODE: process.env.NODE_ENV ?? 'production' }),
     },
-    plugins: [cssModulesPlugin(id), {
+    plugins: [cssModulesPlugin(id, { mode: 'meta' }), {
       // Bundle purity gate (build-time mirror of the module-edge rules):
       // platform seed entries stay external, inline-safe wire layers inline,
       // a package's declared dsh.client.external edges externalize verbatim
@@ -462,15 +520,15 @@ function clientConfig(id: string, entry: string, clientExternal: readonly string
         if (CLIENT_EXTERNALS.includes(source)) return null // platform module: external wins
         if (seam.includes(source)) return null // declared dsh.client.external edge: external, answered by the module table
         if (VENDORED_LIBRARY.test(source)) return null // vendored library: inline, no shared identity
-        if (INLINE_SAFE.test(source) || GENERATED_REMOTE.has(source)) return null // wire contribution: inline is the point
+        if (GENERATED_REMOTE.has(source)) return null // generated wire contribution: inline is the point
         if (INLINE_PLATFORM_SUBPATHS.has(source)) return null // platform subpath that is constants + types only (an exact specifier, never a whole package)
         throw new Error(
-          `client bundle purity: "${source}" is not a platform module (CLIENT_EXTERNALS), a declared dsh.client.external edge, an inline-safe wire layer, a generated /remote contribution, or an inline workspace library — `
+          `client bundle purity: "${source}" is not a platform module (CLIENT_EXTERNALS), a declared dsh.client.external edge, a generated /remote contribution, or an inline workspace library — `
           + 'a constants-and-types platform subpath, an inline workspace library, or a generated /remote contribution — '
           + 'cross-plugin value imports are forbidden; collaborate through cordis services (type-only imports are erased and never reach this gate)',
         )
       },
-      // Single-file rule (platform 0.1.6-alpha.2 folded package-local dynamic
+      // Single-file rule (the platform preset folds package-local dynamic
       // imports into a chunk protocol: the chunk must be named
       // `client.<name>.js` and loaded through `require.async`, and the preset
       // stamps the entry afterwards). This fork does NOT implement that
@@ -496,7 +554,7 @@ function clientConfig(id: string, entry: string, clientExternal: readonly string
       // without exposing that tree as an HTTP route.
       sourcemapPathTransform: browserSourcePath,
       banner: `window.__ModuleLoader__.load({ id: ${JSON.stringify(id)}, factory: (require) => {`,
-      footer: 'return module.exports; } });',
+      footer: `return module.exports; }, meta: () => ({ stylesheets: ${CSS_META_PLACEHOLDER} }) });`,
       intro: 'var module = { exports: {} }; var exports = module.exports;',
     },
   }

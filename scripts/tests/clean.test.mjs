@@ -66,6 +66,7 @@ test('--purge-data is the only way to reach the business data', () => {
 test('artifact collection finds package build outputs and their suffixes only', () => {
   const fixture = mkdtempSync(join(tmpdir(), 'clean-'))
   try {
+    mkdirSync(join(fixture, 'dist'), { recursive: true })
     mkdirSync(join(fixture, 'apps', 'demo', 'host', 'lib'), { recursive: true })
     mkdirSync(join(fixture, 'apps', 'demo', 'host', 'node_modules'), { recursive: true })
     mkdirSync(join(fixture, 'apps', 'demo', 'host', '.dsh-applications'), { recursive: true })
@@ -74,6 +75,7 @@ test('artifact collection finds package build outputs and their suffixes only', 
     assert.deepEqual(found, [
       'apps/demo/host/lib',
       `apps/demo/host/tsconfig${ARTIFACT_SUFFIXES[0]}`,
+      'dist',
     ])
   } finally {
     rmSync(fixture, { recursive: true, force: true })

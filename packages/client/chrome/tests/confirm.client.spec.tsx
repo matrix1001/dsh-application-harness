@@ -3,7 +3,7 @@
  * The shared promise confirmation layer: a caller awaits a boolean, so both
  * decisions, Escape, the backdrop and a superseding request must settle it.
  */
-import { useState } from 'react'
+import { useState, type JSX } from 'react'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { useConfirm } from '../src/confirm.tsx'

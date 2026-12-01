@@ -153,6 +153,9 @@ test('a mounted row the bundle never declares is drift, and so is a child nothin
   const undeclared = childRowProblems({ rows, ...scope, children: [] })
   assert.equal(undeclared.length, 1)
   assert.match(undeclared[0], /bundle patch row app-http .* is not declared among the bundle's children/u)
+  // Bundle children are installed from `dependencies` (peer children are
+  // rejected by verify-build-role rule 0), so the fix it names must be that.
+  assert.match(undeclared[0], /\(add "@matrix1001\/dsh-application-harness-http" to its dependencies\)$/u)
   // The reverse: a child no row mounts and no child requires.
   const orphan = childRowProblems({ rows: [], ...scope, children: ['@matrix1001/dsh-application-harness-context'] })
   assert.equal(orphan.length, 1)
