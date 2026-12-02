@@ -50,7 +50,7 @@ export const MAX_RUNNING_TASKS_PER_APP = 16
 const MAX_TASK_SUMMARY_CHARS = 8 * 1024
 
 /** How deep one peer-call chain may nest before the runtime refuses it. */
-export const MAX_CALL_DEPTH = 8
+const MAX_CALL_DEPTH = 8
 
 /** The permission layer's verdict for one call (before it is turned into a rejection code). */
 type PermissionOutcome = 'allow' | 'deny' | 'unavailable' | 'closed'
@@ -147,8 +147,8 @@ export interface ConfirmationPreview {
 /** One confirmation the runtime cannot answer itself. */
 export interface ConfirmationRequest {
   readonly caller: Caller
-  /** The call's bounded, redacted preview, when the channel can show one. */
-  readonly preview?: ConfirmationPreview
+  /** The call's bounded, redacted preview; the channel decides how to show it. */
+  readonly preview: ConfirmationPreview
   /**
    * The capability the user is being asked to approve (`<appId>#<op>` for an
    * operation, `capability:<name>` for a platform capability). The approval
@@ -354,7 +354,7 @@ function calledApp(call: AppCall): AppId {
  * The operations one declaration may call on one target.
  * @param declaration - the caller's declaration.
  * @param target - the target application.
- * @returns `all` for the legacy app-level form, the explicit ops, or undefined when not declared.
+ * @returns `all` for the app-level form, the explicit ops, or undefined when not declared.
  */
 export function declaredCallOps(declaration: AppDeclaration, target: AppId): 'all' | readonly OpName[] | undefined {
   for (const call of declaration.calls ?? []) {
@@ -2639,7 +2639,7 @@ const ANONYMOUS_CALLER_LABELS: Record<'human' | 'ai', string> = {
 }
 
 /** How long a human has to answer one confirmation before the call is refused. */
-export const CONFIRMATION_TIMEOUT_MS = 5 * 60 * 1000
+const CONFIRMATION_TIMEOUT_MS = 5 * 60 * 1000
 
 const PREVIEW_MAX_BYTES = 2048
 const PREVIEW_MAX_DEPTH = 3

@@ -545,7 +545,7 @@
 
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
   gap: var(--app-space-section, 16px);
 }
 
@@ -671,9 +671,9 @@
 
 .item {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--app-space-inline, 8px);
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--app-space-hairline, 2px);
   width: 100%;
   padding: var(--app-space-tight, 4px) var(--app-space-group, 8px);
   border: 1px solid transparent;
@@ -687,13 +687,18 @@
 }
 
 .itemTitle {
+  display: -webkit-box;
+  overflow: hidden;
   overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .itemMeta {
   color: var(--app-text-muted, #86909c);
   font-size: var(--app-font-meta, 12px);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .cardFoot {

@@ -52,7 +52,7 @@
 
 | 工具 | 当前异常码 |
 |---|---|
-| `applications` | `applications/invalid-action`、`applications/invalid-input`、`applications/unavailable`、`applications/not-in-scope` |
+| `applications` | `applications/no-session`、`applications/not-referenced`、`applications/no-scope`、`applications/invalid-app`、`applications/unknown-app`、`applications/authorization-unavailable`、`applications/invalid-op`、`applications/invalid-action` |
 | `pages` | `pages/unavailable`、`pages/invalid-action`、`pages/invalid-input`、`pages/stale-snapshot` |
 | `drafts` | `drafts/unavailable`、`drafts/invalid-action`、`drafts/invalid-input` |
 | `delegation_report` | `delegation/unavailable`、`delegation/invalid-report` |

@@ -17,7 +17,7 @@ export interface ModelUsageRecord {
 }
 
 /** An empty aggregate. */
-export function emptyUsage(): ModelUsageSummary {
+function emptyUsage(): ModelUsageSummary {
   return { calls: 0, succeeded: 0, failed: 0, cancelled: 0, usageMissing: 0, totalDurationMs: 0 }
 }
 

@@ -24,9 +24,9 @@ afterEach(() => {
 })
 
 /** One area: a scroller driven by the hook's options, plus a way to detach the ref. */
-function Area({ areaKey, ready, attached = true, memory }: { readonly areaKey: string | undefined; readonly ready: boolean; readonly attached?: boolean; readonly memory?: ScrollMemory }): React.JSX.Element {
+function Area({ areaKey, ready, attached = true, memory, axis }: { readonly areaKey: string | undefined; readonly ready: boolean; readonly attached?: boolean; readonly memory?: ScrollMemory; readonly axis?: 'top' | 'left' }): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
-  useScrollMemory(ref, { key: areaKey, ready, memory })
+  useScrollMemory(ref, { key: areaKey, ready, memory, ...(axis === undefined ? {} : { axis }) })
   // The content child is what the growth watcher observes beside the element.
   return <div {...(attached ? { ref, 'data-area': areaKey ?? 'none' } : { 'data-area': 'detached' })} style={{ overflow: 'auto' }}><div data-content /></div>
 }
@@ -44,6 +44,17 @@ function stubMetrics(scrollHeight = 1000, clientHeight = 200): () => void {
   return () => {
     delete proto.scrollHeight
     delete proto.clientHeight
+  }
+}
+
+/** Stub the horizontal extents for an `axis: 'left'` area. */
+function stubWidthMetrics(scrollWidth = 1000, clientWidth = 200): () => void {
+  const proto = HTMLElement.prototype as unknown as { scrollWidth?: unknown; clientWidth?: unknown }
+  Object.defineProperty(HTMLElement.prototype, 'scrollWidth', { configurable: true, get: () => scrollWidth })
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => clientWidth })
+  return () => {
+    delete proto.scrollWidth
+    delete proto.clientWidth
   }
 }
 
@@ -87,6 +98,21 @@ describe('useScrollMemory', () => {
       other.unmount()
       const again = render(<Area areaKey="tab:notes" ready />)
       expect(scroller(again.container).scrollTop).toBe(350)
+    } finally {
+      restore()
+    }
+  })
+
+  it('remembers the horizontal offset when the area uses the left axis', () => {
+    const restore = stubWidthMetrics()
+    try {
+      const first = render(<Area areaKey="board:tasks" ready axis="left" />)
+      const element = scroller(first.container)
+      element.scrollLeft = 260
+      act(() => { element.dispatchEvent(new Event('scroll')) })
+      first.unmount()
+      const again = render(<Area areaKey="board:tasks" ready axis="left" />)
+      expect(scroller(again.container).scrollLeft).toBe(260)
     } finally {
       restore()
     }

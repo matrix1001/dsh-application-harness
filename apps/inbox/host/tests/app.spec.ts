@@ -36,7 +36,7 @@ describe('inbox declaration and row', () => {
     expect(declaration).toMatchObject({
       id: 'inbox',
       name: '信息收件箱',
-      version: '0.1.2',
+      version: '0.1.3-dev.0',
       generation: 2,
       data: { kind: 'unified', namespace: 'inbox', schemaVersion: 3 },
       capabilities: ['storage', 'network'],
@@ -686,6 +686,18 @@ describe('inbox events', () => {
     expect((await settled(mounted))?.state).toBe('cancelled')
     await waitFor(() => mounted.events.length === 1)
     expect(mounted.events[0]?.refs).toHaveLength(2)
+    await mounted.dispose()
+  })
+
+  it('coalesces a multi-source refresh into one created event', async () => {
+    const sources = [makeSource('rss', { id: 's_rss' }), makeSource('rss', { id: 's_rss2', url: 'https://feed.test/other' })]
+    const mounted = await mountInbox({ seed: seeded({ sources }), subscribeEvents: true })
+    mounted.router.route('https://feed.test/rss', rssTwo)
+    mounted.router.route('https://feed.test/other', rssTwo)
+    await ok(mounted, 'refresh', { scope: 'all' })
+    await settled(mounted)
+    await waitFor(() => mounted.events.length === 1)
+    expect(mounted.events[0]?.refs).toHaveLength(4)
     await mounted.dispose()
   })
 

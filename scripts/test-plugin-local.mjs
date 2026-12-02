@@ -207,6 +207,13 @@ async function main() {
     if (!existsSync(join(profileDir, 'node_modules', BUNDLE, 'locale', 'en.json'))) {
       throw new Error('test-plugin: installed bundle is missing locale/en.json')
     }
+    // Display metadata the plugin manager reads without activating the bundle:
+    // the icon and the detail document `meta.detail` names.
+    for (const asset of ['icon.svg', 'docs/DETAIL.md']) {
+      if (!existsSync(join(profileDir, 'node_modules', BUNDLE, asset))) {
+        throw new Error(`test-plugin: installed bundle is missing ${asset}`)
+      }
+    }
 
     const dump = spawnSync(process.execPath, [DSH_BIN, '--profile', PROFILE, '--dump-config'], { cwd: ROOT, encoding: 'utf8', env })
     if (dump.status !== 0) throw new Error(`test-plugin: --dump-config exited ${String(dump.status)}: ${dump.stderr}`)

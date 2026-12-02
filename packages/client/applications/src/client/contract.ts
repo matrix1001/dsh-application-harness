@@ -153,12 +153,6 @@ export interface ApplicationViewportFace {
   report(input: ViewportInput): () => void
 }
 
-/**
- * The shell's own half of a view's props. Every call a view makes rides the
- * shell's single path, so in-flight state, cancellation, the recorded outcome
- * and the change fan are the shell's to keep — a view never talks to the
- * Remote face itself.
- */
 /** One fixed page action delivered to a page controller. */
 export interface PageAction {
   readonly action: 'set-filters' | 'select'
@@ -221,23 +215,6 @@ export interface ApplicationViewData {
   resolveObject?: (ref: ObjectRef) => Promise<ObjectResolutionResult>
   /** Ask the host to cancel one background task; the watch frame reports the state. */
   cancelTask?: (taskId: string) => void
-  /**
-   * Take over the display of ONE call's ordinary progress rows: from here on
-   * the framework's surface stops drawing them for this application — the shell
-   * still records the notices, so the take-over only changes what the human
-   * sees, never what the shell knows — because the page draws that call's
-   * feedback itself. Only the ordinary progress list is ever filtered: the
-   * connection, error and permission notices are not a page's to hide.
-   *
-   * The claim is the APPLICATION's (it hides the rows of this application's
-   * call, never another application's) and it ends with the call it named: it
-   * is dropped when the call settles, when the returned function is called, and
-   * when this application's page unmounts. A release arriving after any of
-   * those is a no-op — in particular it can never touch a newer call that
-   * reuses the id.
-   * @param requestId - the id this application called (or is about to call) the operation with.
-   * @returns the function that hands the display back (idempotent).
-   */
   /**
    * Subscribe to this application's data changes (the shell filters the watch
    * stream's `changed` frames to this appId, and fires on reconnect so a view
@@ -327,6 +304,8 @@ export interface AppNavigationFace {
   back(): void
   /** Whether a cross-application return destination exists. */
   canBack(): boolean
+  /** Clear the one-shot route after the page has consumed it. */
+  consumeRoute(): void
 }
 
 /** A page's own guard against leaving with unsaved input. */
@@ -530,9 +509,12 @@ export interface ApplicationViewRegistry {
   views(): ReadonlyMap<string, ApplicationView>
   /**
    * One application's view state, created on first use and kept for the
-   * registration's life (see {@link ApplicationUiStore}).
+   * registration's life (see {@link ApplicationUiStore}). The optional
+   * workspace id separates the same page across application workspaces; an
+   * absent id is the page's workspace-independent fallback.
    * @param appId - the application whose state to read.
-   * @returns the store; distinct applications never share one.
+   * @param workspaceId - the application workspace the page is shown in.
+   * @returns the store; distinct applications/workspaces never share one.
    */
-  state(appId: string): ApplicationUiStore
+  state(appId: string, workspaceId?: string): ApplicationUiStore
 }

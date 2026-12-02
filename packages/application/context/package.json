@@ -1,7 +1,7 @@
 {
   "name": "@matrix1001/dsh-application-harness-context",
   "description": "Page-context resolution for the application harness: reads the `@page:` citations a browser page chip serialized into a prompt, verifies each cited record through the application's own AI-open read operation, and injects the verified references — stale ones marked stale, unopenable ones omitted — as one structured message right after the citing one",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "engines": {
     "dsh": "0.2.3-alpha.3"
   },

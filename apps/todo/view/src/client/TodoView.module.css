@@ -53,14 +53,14 @@
 
 .inner {
   width: 100%;
-  max-width: 942px;
+  max-width: var(--app-content-width-standard, 942px);
   box-sizing: border-box;
   margin: 0 auto;
   padding: 12px 32px 40px;
 }
 
 .innerWide {
-  max-width: 1248px;
+  max-width: var(--app-content-width-wide, 1248px);
 }
 
 .pageHead {

@@ -285,6 +285,7 @@ describe('the management page navigation', () => {
     const confirmation: PendingConfirmation = {
       id: 'confirmation-1', caller: { kind: 'ai', sessionId: 'session-1' },
       capability: 'health-app#delete', reason: 'a delete', interaction: { kind: 'page', clientId: 'peer-1', pageId: 'page-1' },
+      preview: { effect: 'write', args: '{}' },
       at: '2026-01-01T00:00:02.000Z',
     }
     const task: TaskSnapshot = {
@@ -307,6 +308,29 @@ describe('the management page navigation', () => {
     fireEvent.click(running)
     expect(document.querySelector('[data-manage-queue-view="running"]')).not.toBeNull()
     expect(document.querySelector('[data-manage-background-task="task-1"]')).not.toBeNull()
+  })
+
+  it('pages a large background task list fifty rows at a time', () => {
+    const tasks: TaskSnapshot[] = Array.from({ length: 60 }, (_, index) => ({
+      taskId: `task-${String(index)}`,
+      traceId: `task-${String(index)}`,
+      appId: 'health-app',
+      kind: 'scan',
+      title: `Scan ${String(index)}`,
+      origin: { kind: 'background' },
+      state: 'running',
+      startedAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:01.000Z',
+    }))
+    const page = props({
+      state: { ...props().state, tasks },
+      currentApp: appRow('health-app'),
+      request: { tab: 'status' },
+    })
+    render(createElement(ManagementPage, page))
+    expect(document.querySelectorAll('[data-manage-background-task]')).toHaveLength(50)
+    fireEvent.click(document.querySelector('[data-manage-background-task-more]') as HTMLButtonElement)
+    expect(document.querySelectorAll('[data-manage-background-task]')).toHaveLength(60)
   })
 
   it('opens another application page explicitly and hides the action on the current app', () => {

@@ -459,7 +459,6 @@ export function apply(ctx: Context, _config: Config = {}): void {
    * known liveness, the store read is async and the newest-ticket rule below
    * keeps a slow read from overwriting a newer state.
    */
-  /** The conditional names one Session may call for one known liveness. */
   const namesFor = (sessionId: string, live: boolean): string[] => {
     const names: string[] = []
     if (marked.has(sessionId)) names.push(PAGES_TOOL, DRAFTS_TOOL)

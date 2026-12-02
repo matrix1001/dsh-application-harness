@@ -400,7 +400,7 @@
 }
 
 .doc {
-  max-width: 720px;
+  max-width: var(--app-content-width-reading, 720px);
   margin: 0 auto;
   padding: 34px 40px 48px;
   color: var(--app-text-2, #4e5969);
@@ -462,7 +462,9 @@
 .source {
   display: block;
   width: 100%;
+  max-width: var(--app-content-width-reading, 720px);
   min-height: 100%;
+  margin-inline: auto;
   box-sizing: border-box;
   padding: 24px 32px;
   border: 0;

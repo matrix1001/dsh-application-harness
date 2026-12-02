@@ -146,6 +146,17 @@ async function openApplications(ctx: Context): Promise<{ remote: ApplicationsRem
   }
 }
 
+/** The platform session-list rows this client can read, reduced to the fields the dock needs. */
+function sessionRows(sessions: AppConversationSessions): {
+  readonly byId: Readonly<Record<string, { readonly sessionId: string; readonly title?: string }>>
+  readonly archivedSessionIds?: readonly string[]
+} | undefined {
+  const list = (sessions as unknown as {
+    readonly list?: { getSnapshot(): { readonly byId: Readonly<Record<string, { readonly sessionId: string; readonly title?: string }>>; readonly archivedSessionIds?: readonly string[] } }
+  }).list
+  return list?.getSnapshot()
+}
+
 /**
  * Bind the center column: one keyed `main` entry for this area's whole life
  * (the platform mounts and unmounts it as the selection moves), with the
@@ -160,17 +171,6 @@ async function openApplications(ctx: Context): Promise<{ remote: ApplicationsRem
  * @param pageContext - the page-context store every page reports through.
  * @param viewport - the viewport store the business surface scrolls by.
  */
-/** The platform session-list rows this client can read, reduced to the fields the dock needs. */
-function sessionRows(sessions: AppConversationSessions): {
-  readonly byId: Readonly<Record<string, { readonly sessionId: string; readonly title?: string }>>
-  readonly archivedSessionIds?: readonly string[]
-} | undefined {
-  const list = (sessions as unknown as {
-    readonly list?: { getSnapshot(): { readonly byId: Readonly<Record<string, { readonly sessionId: string; readonly title?: string }>>; readonly archivedSessionIds?: readonly string[] } }
-  }).list
-  return list?.getSnapshot()
-}
-
 function bindPanel(
   ctx: Context,
   applicationsConversationInjected: ApplicationsConversationInjected,
@@ -185,6 +185,7 @@ function bindPanel(
   delegation: DelegationService,
   openAppConversation: () => Promise<ConversationSession | undefined>,
   appConversationTargets: () => readonly { readonly workspaceId: string; readonly sessionId: string }[],
+  currentWorkspaceId: () => string | undefined,
   createAppConversation: () => Promise<ConversationSession>,
   selectAppConversation: (sessionId: string) => Promise<ConversationSession | undefined>,
   setupAppConversation: () => Promise<ConversationSession>,
@@ -196,7 +197,7 @@ function bindPanel(
   selectDevelopmentSession: (sessionId: string) => Promise<string | undefined>,
   retainDevelopmentSession: (sessionId: string) => Promise<ConversationSession | undefined>,
   sessionTitle: (sessionId: string) => string | undefined,
-  setAppConversationContextEnabled: (enabled: boolean, sessionId?: string) => Promise<void>,
+  setAppConversationContextEnabled: (enabled: boolean, sessionId: string) => Promise<void>,
   setPageContextSession: (sessionId: string | undefined) => void,
   pageSessionIds: () => readonly string[],
   subscribeChanges: (appId: string, listener: () => void) => () => void,
@@ -410,6 +411,7 @@ function bindPanel(
           open: (input) => navigation.open(input),
           back: () => navigation.back(),
           canBack: () => navigation.state.getSnapshot().canBack,
+          consumeRoute: () => navigation.consumeRoute(),
         },
         /* v8 ignore next -- the leave-guard registration is exercised through the views */
         registerLeaveGuard: (guard) => navigation.registerGuard(appId, guard),
@@ -422,14 +424,14 @@ function bindPanel(
         // tab it may open is where the human decides, and the callback cannot
         // name another application (it is bound here).
         openManagement: manage.opener(appId),
-        ui: views.state(appId),
+        ui: views.state(appId, currentWorkspaceId()),
         }
       },
       settingsProps: (appId) => ({
         ...shell.viewProps(appId),
         appId,
         openManagement: manage.opener(appId),
-        ui: views.state(appId),
+        ui: views.state(appId, currentWorkspaceId()),
       }),
       loadHistory: (appId) => { void shell.loadHistory(appId) },
       loadDataInfo: (appId) => shell.dataInfo(appId),
@@ -837,6 +839,7 @@ export async function apply(ctx: Context): Promise<() => Promise<void>> {
   bindPanel(ctx, applicationsConversationInjected, shell, views, preferences, pageContext, viewport, navigation, manage, dock, delegation,
     async () => await appConversation?.open(),
     appConversationTargets,
+    () => appConversation?.target()?.workspaceId,
     /* v8 ignore next -- panel-only creation action */
     async () => await appConversation!.create(),
     /* v8 ignore next -- panel-only selection action */
@@ -864,17 +867,14 @@ export async function apply(ctx: Context): Promise<() => Promise<void>> {
     async sessionId => await retainDevelopment?.(sessionId),
     sessionId => titleOf?.(sessionId),
     async (enabled, sessionId) => {
-      /* v8 ignore next -- the chip always names its Session; the fallback is for older callers */
-      const target = sessionId ?? appConversation?.target()?.sessionId
-      if (target === undefined) return
       /* v8 ignore next -- a development Session is handled by the disabled-set path below */
-      if (appConversation?.target()?.sessionId === target) {
-        await appConversation.setContextEnabled(enabled, target)
+      if (appConversation?.target()?.sessionId === sessionId) {
+        await appConversation.setContextEnabled(enabled, sessionId)
         return
       }
       /* v8 ignore next -- development attachment is switched by the dock chip */
-      if (enabled) pageContextDisabled.delete(target)
-      else pageContextDisabled.add(target)
+      if (enabled) pageContextDisabled.delete(sessionId)
+      else pageContextDisabled.add(sessionId)
       reportPage()
     },
     (sessionId) => displayContextSession(sessionId),

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="app-harness-icon-title">
+  <title id="app-harness-icon-title">Application Harness</title>
+  <rect x="0" y="0" width="256" height="256" rx="56" fill="#4d6bfe"/>
+  <rect x="52" y="52" width="152" height="152" rx="32" fill="none" stroke="#ffffff" stroke-width="14"/>
+  <path d="M170 170L214 214" fill="none" stroke="#ffffff" stroke-width="14" stroke-linecap="round"/>
+  <circle cx="138" cy="138" r="26" fill="#ffffff"/>
+</svg>

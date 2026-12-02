@@ -297,8 +297,6 @@ ops: {
 
 应用管理 →「应用区设置」集中放应用区自己的设置：网络出口、应用区会话目录和会话截图开关。会话截图默认为允许，关闭后应用区会话和开发会话的 `pages.screenshot` 都返回拒绝；开关不改变普通会话（它没有该能力）。
 
-验证脚本默认在系统临时目录建立隔离实例，单测的 Vite 缓存也指向系统临时目录，不再依赖仓库 `tmp/` 或 `node_modules` 的写权限。
-
 系统提示会说明绑定的应用、工作目录（即应用源码根）和写入边界，不需要在对话里先自我介绍。
 仓库其余位置不在这个工作区内：改共享包、部署行或框架接线不是开发会话的事，需要时在仓库根另开普通会话。刷新页面或重开浏览器后，只要工作目录仍在应用源码根内，会话就保留开发能力。即使还没有应用区会话，右侧 dock 也会直接列出已有的开发 tab。对话框里的“归档”使用平台归档：会话从所有列表隐藏，可在归档里恢复，Session 和工作目录都保留；应用被移除时宿主清理它的列表标记。dock 收起时若有待确认的写操作，应用区状态会提示并可直接打开 dock。
 
@@ -423,12 +421,12 @@ await ctx.process.run({ command: 'git status' }, async () => await runGit(['stat
 按 DSH Client 插件规则，生产 client 代码不得 value import `@deepseek-ai/dsh-client-*`（包括 primitives、dockkit、store、settings）；需要平台类型时只使用会被擦除的 `import type`。`check-client-ui-imports` 在 gate 中强制执行这条规则。
 
 - 全屏型业务页面注册 `contentLayout: 'fill'`，文档流页面注册 `flow`；外壳把整面（含页边）交给 fill 页面，根节点只用 `flex: 1 1 auto` 和 `min-height: 0` 领取高度，滚动区放在页面内部，不用 `100vh - 常数` 估算，也不写负 margin。
-- `flow` 页面的滚动位置由外壳记录；`fill` 页面内部的滚动区用 `useScrollMemory` 按视图/面板 key 记忆，不要自己存位置；记忆只在当前浏览器页面和当前 bundle，不跨刷新。
+- `flow` 页面的滚动位置由外壳记录，页面用 `useViewportReport` 报告视图和就绪状态；`fill` 页面内部的滚动区用 `useScrollMemory` 按视图/面板 key 记忆，不要自己存位置，也不再上报 viewport 的滚动键；记忆只在当前浏览器页面和当前 bundle，不跨刷新。
 - 页面断点用 `@container`：外壳的内容列是唯一的查询容器，页面根不要再声明 `container-type`，也不要用 `@media` 视口断点；页面内固定的菜单、确认框和提示层 portal 到 body，避免被内容列的 containment 锚定。
 - 中档（720–1040）最多两栏（列表 + 详情/编辑器）；第三栏必须收进控件（菜单、筛选下拉），1040 起才恢复三栏。数据型列（例如看板）在中档保持最小列宽并横向滚动，不压成窄栏。
 - 第一行使用共享 `TabBar`，搜索与主动作放入 `tools`。外壳已经提供应用名称和页边，不重复品牌栏或再加一层页面内距。
 - 页内标题不得与当前页签同词：`flow` 页面的 h1 写页面名；`fill` 页面的 h1 留给当前对象（文章、仓库、笔记），视图名由 `TabBar` 表达，列表与视图从 h2 开始。
-- 字号、间距和内容宽度使用共享变量；详情浮层以页面根为定位容器，不遮挡页签和顶栏。具体布局约束见[页面与人机交互](architecture/7-页面与人机交互.md)。
+- 字号、间距和内容宽度使用共享变量；内容宽度按形态选 `--app-content-width-reading`（正文阅读列，居中）、`--app-content-width-standard`（常规列表/表单）、`--app-content-width-centered`（详情/差异）、`--app-content-width-wide`（看板）或 `--app-content-width-full`，不要写自己的内容 max-width。详情浮层以页面根为定位容器，不遮挡页签和顶栏。具体布局约束见[页面与人机交互](architecture/7-页面与人机交互.md)。
 - 使用 `onChanged` 重读数据时保留草稿；保存时捕获提交版本，成功只清除该版本，不能清除用户在等待期间的新输入。
 - 设置采用明确保存，失败保留输入。`ui` 只能存 JSON 数据；服务、DOM、Promise 和订阅句柄不能放入界面状态。
 - 首次读取失败显示“尚未读取”及原因，不显示成功的空列表；后续读取失败保留已有内容。首次失败、刷新失败、空数据、筛选无匹配和未授权分开呈现。权限错误按 code 处理，权限动作由应用区页头的状态控件承担，页面只说明尚未读取并指向它；恢复后只重试读取，不重放写操作。局部操作错误留在操作附近，原始 code/message 放在诊断折叠里。
@@ -477,7 +475,7 @@ calls: [{ app: 'notes', ops: ['create'] }],
 | 生命周期与后台任务 | 启动中卸载、取消、停用超时、维护暂停、任务与业务终态一致；[运行时测试](../packages/application/runtime/tests) |
 | 部署与浏览器 | 应用可见、实际调用、授权和对话链路、窄屏与主题；验证实际加载的构建产物，不能仅依赖单元测试 |
 
-执行与改动范围对应的检查，完整要求见 [AGENTS](../AGENTS.md#验证)。新增应用必须补齐宿主和可选视图的测试并达到 [vitest.config.ts](../vitest.config.ts) 的覆盖率要求；完整检查可用 `pnpm run release:check`，它不发布或部署。
+执行与改动范围对应的检查，完整要求见 [AGENTS](../AGENTS.md#验证)。新增应用必须补齐宿主和可选视图的测试并满足[覆盖率策略](../scripts/check-coverage-policy.mjs)（`pnpm run test:coverage` 执行，`vitest.config.ts` 只采集）；完整检查可用 `pnpm run release:check`，它不发布或部署。
 
 ### 8.2 隔离验证候选构建
 
@@ -495,6 +493,8 @@ pnpm run validate:app --app notes --check
 然后启动安装线的 `@deepseek-ai/dsh`（`node_modules/@deepseek-ai/dsh/lib/bin.js`），打印带 token 的 URL；退出时默认删除临时世界，`--keep` 保留。启动前会核对构建产物：宿主入口缺失，或带视图的应用缺少视图入口时直接拒绝并提示先运行 `pnpm run build:dev`。它验证的是当前构建产物，不会把候选应用到日常部署；正式升级仍是显式部署动作。
 
 `--check` 只做参数、`deployment.yml` 声明与构建产物三项检查：通过时打印候选应用名和已核对的产物路径并以 0 退出，不创建临时世界、不启动实例；任一项失败仍以 2 退出。构建后想先确认产物齐全、或只想核对发布前后的同一份产物时用它，不必付出一次完整启动。
+
+单测的 Vite 缓存写在仓库的 `tmp/vitest-cache`，浏览器冒烟使用 `tmp/browser`：两者都需要仓库内 `tmp/` 的写权限，不随隔离实例落到系统临时目录。
 
 ### 8.3 常见接入问题
 

@@ -36,7 +36,7 @@ pnpm start               # preflight 后启动，默认打开 http://127.0.0.1:3
 | `node scripts/deps.mjs` | `pnpm install` 加工作区本地 store | 拉取代码后、依赖变化后 |
 | `node scripts/setup.mjs` | 构建工作区，写入 profile 的 `file:` 链接并安装其依赖 | 第一次、包结构变化后 |
 | `pnpm start` | 解析运行来源与工作区，检查客户端产物，再启动 dsh；默认监听 `apps/` | 日常启动与应用开发 |
-| `pnpm dev` | 构建、启动、监听源码变化并串行重建 | 持续开发；client 改动刷新浏览器，host 改动重启 dev |
+| `pnpm dev` | 构建、启动、监听 `packages/` 源码变化并串行重建 | 持续开发框架；client 改动刷新浏览器，host 改动需手动重启 dev |
 | `pnpm run build:app -- notes` | 只重建一个应用（host 及可选视图） | 日常实例运行时改应用，HMR 自动重载 |
 | `pnpm start --build` | 先构建再启动，跳过手动 build | 框架或接线改动后 |
 | `pnpm start --no-setup` | profile 缺失时直接失败，不自动补建 | 验证“全新环境”行为 |
@@ -57,9 +57,9 @@ pnpm start               # preflight 后启动，默认打开 http://127.0.0.1:3
 
 以笔记应用为例：
 
-1. 在 `pnpm dev` 运行期间，改 `apps/notes/view/src/client/NotesView.tsx` 里的一处文案。
-2. 等终端打印重建完成，刷新浏览器，文案应已更新；client-hmr 是否自动刷新取决于平台 web profile，不要依赖它。
-3. 改宿主侧代码（`packages/application/*`）后重启 `pnpm dev`，再验证同一路径。
+1. 在 `pnpm start` 运行期间（日常实例默认监听 `apps/`），改 `apps/notes/view/src/client/NotesView.tsx` 里的一处文案。
+2. 运行 `pnpm run build:app -- notes`；应用行自动重载后刷新浏览器，文案应已更新。
+3. 改宿主侧代码（`packages/application/*`）需要先 `pnpm run build` 再重启 `pnpm start`；`pnpm dev` 只监听 `packages/`，不监听 `apps/`。
 4. 跑对应的测试（例如 `pnpm exec vitest run apps/notes/view/tests`）。
 
 看不到变化时先确认改的是不是当前加载的产物：构建是否成功、浏览器是否刷新、profile 是否指向本仓（见第 7 节）。

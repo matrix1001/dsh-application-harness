@@ -12,10 +12,13 @@
  * anything else. Every remaining diagnostic is ours or a config problem.
  *
  * The fixture diagnostics are not ignored silently: their count and TS-code
- * histogram are recorded in `scripts/platform-fixture-diagnostics.json` and
- * must match on every run. A platform line whose fixture noise changes fails
- * the gate with the difference, and `--update-fixture-baseline` records the
- * new baseline as a deliberate part of that port.
+ * histogram are recorded in `scripts/platform-fixture-diagnostics.json`, and a
+ * run may not exceed that baseline. The recorded set is an upper bound, not an
+ * equality: the same fixture yields a slightly different set across
+ * environments (a clean CI install saw four fewer diagnostics than a local
+ * tree), and fewer diagnostics is never a regression. A signature the baseline
+ * does not name still fails with the difference; `--update-fixture-baseline`
+ * tightens the file, as a deliberate part of a platform port.
  *
  * The include guard parses `tsconfig.tests.json` through the TypeScript config
  * API and fails when the resulting program names no file under `apps/`. The
@@ -80,10 +83,6 @@ function fingerprint(lines) {
 }
 
 /** Whether two fingerprints describe the same fixture noise. */
-function sameFingerprint(left, right) {
-  return JSON.stringify(left) === JSON.stringify(right)
-}
-
 /**
  * Assert that the tests program still names the applications' test files.
  * @param configPath - the tests config to parse; the repo's own by default.
@@ -154,14 +153,26 @@ function decide(result, baseline) {
     return { green: true, ours: 0, fixture: { count: 0, codes: {}, signatures: [] }, message: 'typecheck-tests: OK — no errors.' }
   }
   const print = fingerprint(fixture)
-  if (baseline !== undefined && sameFingerprint(print, baseline)) {
-    return { green: true, ours: 0, fixture: print, message: `typecheck-tests: ${fixture.length} platform-fixture diagnostic(s) match the recorded baseline.` }
+  if (baseline !== undefined) {
+    const known = new Set(baseline.signatures ?? [])
+    const added = print.signatures.filter(signature => !known.has(signature))
+    if (added.length === 0) {
+      const dropped = [...known].filter(signature => !print.signatures.includes(signature))
+      const tail = dropped.length === 0 ? '' : ` ${String(dropped.length)} recorded diagnostic(s) no longer reproduce; tighten the baseline with --update-fixture-baseline in this change.`
+      return { green: true, ours: 0, fixture: print, message: `typecheck-tests: ${fixture.length} platform-fixture diagnostic(s), none beyond the recorded baseline.${tail}` }
+    }
+    return {
+      green: false,
+      ours: 0,
+      fixture: print,
+      message: `typecheck-tests: ${added.length} platform-fixture diagnostic(s) are not in the recorded baseline: ${added.slice(0, 5).join(', ')}${added.length > 5 ? ', …' : ''} — review and run with --update-fixture-baseline as part of the platform port.`,
+    }
   }
   return {
     green: false,
     ours: 0,
     fixture: print,
-    message: `typecheck-tests: platform-fixture diagnostics changed (recorded ${baseline === undefined ? 'none' : JSON.stringify(baseline)}, now ${JSON.stringify(print)}) — review and run with --update-fixture-baseline as part of the platform port.`,
+    message: `typecheck-tests: ${fixture.length} platform-fixture diagnostic(s) with no recorded baseline — review and run with --update-fixture-baseline as part of the platform port.`,
   }
 }
 

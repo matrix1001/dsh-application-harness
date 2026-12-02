@@ -216,8 +216,8 @@ export class TodoRepository {
     })
   }
 
-  listTasks(input: { includeCompleted?: boolean; dueDate?: string; dueFrom?: string; dueTo?: string; assignee?: 'me' | 'agent' }): Task[] {
-    return this.document.tasks
+  listTasks(input: { includeCompleted?: boolean; dueDate?: string; dueFrom?: string; dueTo?: string; assignee?: 'me' | 'agent'; includeNotes?: boolean }): Task[] {
+    const tasks = this.document.tasks
       .filter(task => task.deletedAt === undefined)
       .filter(task => input.includeCompleted === true || task.completedAt === null)
       .filter(task => input.dueDate === undefined || task.dueDate === input.dueDate)
@@ -225,6 +225,7 @@ export class TodoRepository {
       .filter(task => input.dueTo === undefined || (task.dueDate !== null && task.dueDate <= input.dueTo))
       .filter(task => input.assignee === undefined || task.assignee === input.assignee)
       .sort((a, b) => (a.dueDate ?? '9999-99-99').localeCompare(b.dueDate ?? '9999-99-99') || a.priority - b.priority || a.createdAt - b.createdAt)
+    return input.includeNotes === false ? tasks.map(task => ({ ...task, notes: '' })) : tasks
   }
 
   get(id: string): Task {
@@ -393,7 +394,7 @@ const MAX_DELEGATION_NOTES = 4_000
  * @param task - the todo being delegated.
  * @returns the delegation title and instructions.
  */
-export function delegationPromptFor(task: Task): { title: string; instructions: string } {
+function delegationPromptFor(task: Task): { title: string; instructions: string } {
   const title = `待办：${task.title}`.slice(0, 200)
   const notes = task.notes.length > MAX_DELEGATION_NOTES ? `${task.notes.slice(0, MAX_DELEGATION_NOTES)}…` : task.notes
   const lines = [
@@ -445,7 +446,7 @@ export function TodoDeclaration(repository: TodoRepository): AppDeclaration {
     id: 'todo',
     name: '待办',
     description: '待办、截止日与优先级。',
-    version: '0.1.2',
+    version: '0.1.3-dev.0',
     generation: 2,
     data: { kind: 'unified', namespace: 'todo', schemaVersion: SCHEMA_VERSION },
     capabilities: ['storage', 'delegate'],
@@ -470,7 +471,8 @@ export function TodoDeclaration(repository: TodoRepository): AppDeclaration {
         dueFrom: str('Due date from (inclusive)'),
         dueTo: str('Due date to (inclusive)'),
         assignee: str('Assignee filter'),
-      }, (args: { includeCompleted?: boolean; dueDate?: string; dueFrom?: string; dueTo?: string; assignee?: 'me' | 'agent' }) => repository.listTasks(args)) as never,
+        includeNotes: bool('Include the notes body (default true)'),
+      }, (args: { includeCompleted?: boolean; dueDate?: string; dueFrom?: string; dueTo?: string; assignee?: 'me' | 'agent'; includeNotes?: boolean }) => repository.listTasks(args)) as never,
       getTask: read('Read one todo', { id: str('Todo id', true) }, (args: { id: string }) => repository.get(args.id)) as never,
       createTask: write('Create a todo', {
         title: str('Title', true), notes: str('Notes'), dueDate: { type: 'json' as const, description: 'Due date or null' }, assignee: str('me or agent'), priority: int('Priority 1..3'), noteIds: noteIds('Linked notes'), source: { type: 'json' as const, description: 'Source reference' }, requestId: str('Idempotency key'),

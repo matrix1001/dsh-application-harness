@@ -1,7 +1,7 @@
 {
   "name": "@matrix1001/dsh-application-harness-inbox",
   "description": "信息收件箱：GitHub Releases、RSS/Atom 与手动链接；条目转待办或存为笔记",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "engines": {
     "dsh": "0.2.3-alpha.3"
   },

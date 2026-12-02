@@ -533,8 +533,8 @@ export interface PendingConfirmation {
   readonly capability: string
   /** What the user is being asked to allow, in words. */
   readonly reason: string
-  /** The call's bounded, redacted arguments and effect, when the runtime supplied them. */
-  readonly preview?: { readonly effect: 'read' | 'write'; readonly args: string }
+  /** The call's bounded, redacted arguments and effect. */
+  readonly preview: { readonly effect: 'read' | 'write'; readonly args: string }
   /** The user interaction that can answer it. */
   readonly interaction: InteractionContext
   /** Host stamp (ISO-8601) of when the question was asked. */

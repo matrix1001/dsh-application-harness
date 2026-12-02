@@ -63,7 +63,7 @@ export interface PullOptions {
 }
 
 /** The default application-level deadline for one outbound read. */
-export const DEFAULT_REQUEST_TIMEOUT_MS = 20_000
+const DEFAULT_REQUEST_TIMEOUT_MS = 20_000
 
 /** The outcome of one source read. */
 export interface PullResult {
@@ -99,7 +99,7 @@ function markTransport(error: unknown): Error {
  * @param error - the caught failure.
  * @returns true when the failure came from the request path.
  */
-export function isTransportFailure(error: unknown): boolean {
+function isTransportFailure(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as Record<symbol, unknown>)[TRANSPORT_FAILURE] === true
 }
 

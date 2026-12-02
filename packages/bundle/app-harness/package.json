@@ -1,7 +1,14 @@
 {
   "name": "@matrix1001/dsh-application-harness",
   "description": "The application-harness bundle: mounts the application runtime, the persistence store, the agent tool bridge, the page-context reader, the host bridge, the network capability and the client application shell into any dsh profile",
-  "version": "0.1.2",
+  "version": "0.1.3",
+  "keywords": [
+    "dsh-plugin",
+    "dsh-bundle",
+    "deepseek-harness",
+    "application-framework",
+    "cordis"
+  ],
   "engines": {
     "dsh": "0.2.3-alpha.3"
   },
@@ -23,12 +30,15 @@
     },
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json",
-    "./locale/*.json": "./locale/*.json"
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
   },
   "files": [
     "lib/index.js",
     "cordis.patch.yml",
     "deployment.yml",
+    "docs/DETAIL.md",
+    "icon.svg",
     "locale/*.json",
     "lib/types/**/*.d.ts"
   ],

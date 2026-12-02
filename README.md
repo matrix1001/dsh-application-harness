@@ -110,21 +110,22 @@ AI 可以调用应用；应用也可以主动使用模型，或把工作交给�
 
 ### 安装已发布版本
 
-从 GitHub Releases 安装时，需要使用独立的 DSH_HOME、profile 和工作区，避免影响日常开发环境。
+从 GitHub Releases 安装时，需要独立的 DSH_HOME、profile 和启动目录，避免影响日常开发环境。平台默认以启动目录作为会话工作目录；`DSH_WORKSPACE` 只被本仓的 `pnpm start` 读取，所以这里用 `cd` 切换。
 
 ```bash
 export DSH_HOME="$HOME/.dsh-application-harness-release"
-export DSH_WORKSPACE="$HOME/dsh-workspaces/application-harness-release"
+mkdir -p "$HOME/dsh-workspaces/application-harness-release"
+cd "$HOME/dsh-workspaces/application-harness-release"
 
 dsh --profile application-harness --from-default-profile web --dump-config
 
 dsh plugin --profile application-harness add \
-  https://github.com/matrix1001/dsh-application-harness/releases/download/v0.1.2/matrix1001-dsh-application-harness-0.1.2.tgz
+  https://github.com/matrix1001/dsh-application-harness/releases/download/v0.1.3/matrix1001-dsh-application-harness-0.1.3.tgz
 
 dsh --profile application-harness
 ```
 
-当前 Release `0.1.2` 与 `dev` 源码线都基于 DSH `0.2.3-alpha.3`（顶部 DSH badge 表示这条已发布的 Release 平台线，不是源码线）。校验和、升级、卸载与数据路径见[操作手册](docs/DEVELOPMENT.md#3-安装-release)。
+当前 Release `0.1.3` 与 `dev` 源码线都基于 DSH `0.2.3-alpha.3`（顶部 DSH badge 表示这条已发布的 Release 平台线，不是源码线）。校验和、升级、卸载与数据路径见[操作手册](docs/DEVELOPMENT.md#3-安装-release)。
 
 ### 从源码运行
 

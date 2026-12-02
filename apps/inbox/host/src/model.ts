@@ -21,7 +21,7 @@ export const INBOX_NAMESPACE = 'inbox'
 /** The durable document version this application reads and writes. */
 export const INBOX_SCHEMA_VERSION = 3
 /** The declaration version (kept in step with the package version). */
-export const INBOX_VERSION = '0.1.2'
+export const INBOX_VERSION = '0.1.3-dev.0'
 /** The application's display identity. */
 export const INBOX_NAME = '信息收件箱'
 /** One line about what the application is for. */
@@ -36,13 +36,13 @@ export const MAX_ERROR = 500
 export const MAX_OPML = 1_000_000
 
 /** The shortest automatic refresh period a source may carry (five minutes). */
-export const MIN_INTERVAL_MS = 5 * 60_000
+const MIN_INTERVAL_MS = 5 * 60_000
 /** The longest automatic refresh period a source may carry (seven days). */
-export const MAX_INTERVAL_MS = 7 * 24 * 60 * 60_000
+const MAX_INTERVAL_MS = 7 * 24 * 60 * 60_000
 /** The scheduler tick: how often the application asks whether a source is due. */
 export const REFRESH_TICK_MS = 5 * 60_000
 /** The longest a failing source waits before its next automatic attempt (a day). */
-export const MAX_BACKOFF_MS = 24 * 60 * 60_000
+const MAX_BACKOFF_MS = 24 * 60 * 60_000
 /** The biggest feed/page body a single read may carry. */
 export const MAX_FETCH_BYTES = 2 * 1024 * 1024
 /** The most releases one GitHub read contributes (the releases feed/page holds ten). */
@@ -109,6 +109,8 @@ export interface Entry {
   content: string
   publishedAt?: number
   fetchedAt: number
+  /** When the entry first entered the inbox; an update keeps it and moves `fetchedAt`. */
+  createdAt?: number
   contentHash: string
   readAt?: number
   seenAt?: number
@@ -250,7 +252,7 @@ export function effectiveNeedRead(entry: Pick<Entry, 'needReadOverride' | 'sourc
 }
 
 /** Whether one untrusted value has the current document shape. */
-export function isInboxDocument(value: unknown): value is InboxDocument {
+function isInboxDocument(value: unknown): value is InboxDocument {
   if (typeof value !== 'object' || value === null) return false
   const document = value as Partial<InboxDocument>
   return document.schemaVersion === INBOX_SCHEMA_VERSION
@@ -381,7 +383,7 @@ function inlineMarkdown(html: string): string {
  * notes and feed bodies readable instead of flattening them to one column of
  * paragraphs.
  */
-export function htmlToMarkdown(html: string): string {
+function htmlToMarkdown(html: string): string {
   const codeBlocks: string[] = []
   let text = html
     .replace(/<head\b[\s\S]*?<\/head\s*>/gi, ' ')
@@ -731,6 +733,7 @@ export function upsertEntries(entries: readonly Entry[], source: Source, incomin
         summary: clampText(item.summary, MAX_SUMMARY),
         content: clampText(item.content, MAX_CONTENT),
         fetchedAt: now,
+        createdAt: now,
         contentHash: item.contentHash,
         favorite: false,
       }
@@ -743,6 +746,7 @@ export function upsertEntries(entries: readonly Entry[], source: Source, incomin
     if (existing.contentHash === item.contentHash) continue
     const nextEntry: Entry = {
       ...existing,
+      createdAt: existing.createdAt ?? existing.fetchedAt,
       url: item.url !== '' ? item.url : existing.url,
       title: clampText(item.title, MAX_TITLE) || existing.title,
       summary: clampText(item.summary, MAX_SUMMARY),
@@ -824,6 +828,8 @@ export interface EntryQuery {
   search?: string
   offset?: number
   limit?: number
+  /** The most source groups one grouped read may return (the total stays complete). */
+  maxGroups?: number
 }
 
 /** One filtered, sorted selection shared by the flat and grouped reads. */
@@ -935,8 +941,11 @@ export function groupEntries(entries: readonly Entry[], sources: readonly Source
     if (leftActionable !== rightActionable) return leftActionable ? -1 : 1
     return right.latestAt - left.latestAt || (left.sourceId ?? '').localeCompare(right.sourceId ?? '')
   })
+  const limitedGroups = query.maxGroups === undefined
+    ? groups
+    : groups.slice(0, Math.max(0, Math.trunc(query.maxGroups)))
   return {
-    groups,
+    groups: limitedGroups,
     total: selection.filtered.length,
     filteredUnread: selection.filteredUnread,
     filteredNeedRead: selection.filteredNeedRead,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { countLocations, judgeDiff, parseAddedLines } from '../check-diff-coverage.mjs'
+import { countLocations, dirtyTreeHint, judgeDiff, parseAddedLines } from '../check-diff-coverage.mjs'
 
 const diff = [
   'diff --git a/packages/x/src/a.ts b/packages/x/src/a.ts',
@@ -56,5 +56,46 @@ describe('diff coverage', () => {
     const { problems, total } = judgeDiff({}, new Map([['packages/x/src/a.ts', new Set([1])]]), '/repo', 90)
     assert.equal(total, 0)
     assert.equal(problems.length, 0)
+  })
+
+  it('fails a file that touches many locations but stays under the per-file floor', () => {
+    const statements = 6
+    const report = {
+      '/repo/packages/x/src/a.ts': {
+        s: Object.fromEntries(Array.from({ length: statements }, (_, index) => [index, index < 2 ? 1 : 0])),
+        statementMap: Object.fromEntries(Array.from({ length: statements }, (_, index) => [index, { start: { line: index + 1, column: 0 } }])),
+        f: {},
+        fnMap: {},
+        b: {},
+        branchMap: {},
+      },
+    }
+    const lines = new Set([1, 2, 3, 4, 5, 6])
+    const { problems } = judgeDiff(report, new Map([['packages/x/src/a.ts', lines]]), '/repo', 90)
+    // The aggregate is what a small file would otherwise flatten, so the per-file
+    // floor must name the file on its own.
+    assert.ok(problems.some(problem => problem.includes('33.33% of 6 changed location(s) < 60%')), problems.join('; '))
+  })
+
+  it('leaves a small change to the aggregate threshold', () => {
+    const report = {
+      '/repo/packages/x/src/a.ts': {
+        s: { 0: 1, 1: 0, 2: 0, 3: 0 },
+        statementMap: Object.fromEntries([0, 1, 2, 3].map(index => [index, { start: { line: index + 1, column: 0 } }])),
+        f: {},
+        fnMap: {},
+        b: {},
+        branchMap: {},
+      },
+    }
+    const { problems } = judgeDiff(report, new Map([['packages/x/src/a.ts', new Set([1, 2, 3, 4])]]), '/repo', 90)
+    assert.ok(problems.every(problem => !problem.includes('changed location(s) <')), problems.join('; '))
+  })
+
+  it('asks for a commit when the worktree is dirty', () => {
+    assert.equal(dirtyTreeHint(''), undefined)
+    assert.equal(dirtyTreeHint('\n  \n'), undefined)
+    assert.match(dirtyTreeHint(' M scripts/a.mjs\n?? b.mjs\n'), /2 uncommitted path\(s\)/)
+    assert.match(dirtyTreeHint(' M scripts/a.mjs\n'), /--worktree/)
   })
 })

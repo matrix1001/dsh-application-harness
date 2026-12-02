@@ -15,7 +15,8 @@ import type {
   JsonValue, TaskError, TaskOrigin, TaskProgress, TaskSnapshot, TaskState,
 } from './types.ts'
 import { reasonOf } from '@matrix1001/dsh-application-harness-store/atomic'
-import { appendRotated, callerOf, isRecord, readJsonl } from './jsonl.ts'
+import { appendRotated, callerOf, readJsonl } from './jsonl.ts'
+import { isPlainRecord } from './platform-files.ts'
 
 /** The soft per-file ceiling: the next state append rotates first once this is exceeded. */
 export const TASK_FILE_LIMIT = 2 * 1024 * 1024
@@ -135,7 +136,7 @@ const TASK_STATES: readonly TaskState[] = ['running', 'cancelling', 'succeeded',
 
 /** Validate one stored task row; `undefined` when it is not one. */
 function taskOf(value: unknown): TaskSnapshot | undefined {
-  if (!isRecord(value)) return undefined
+  if (!isPlainRecord(value)) return undefined
   if (typeof value.taskId !== 'string' || value.taskId === '') return undefined
   if (typeof value.traceId !== 'string' || value.traceId === '') return undefined
   if (typeof value.appId !== 'string' || value.appId === '') return undefined
@@ -171,7 +172,7 @@ function taskOf(value: unknown): TaskSnapshot | undefined {
 }
 
 function originOf(value: unknown): TaskOrigin | undefined {
-  if (!isRecord(value)) return undefined
+  if (!isPlainRecord(value)) return undefined
   if (value.kind === 'background') return { kind: 'background' }
   if (value.kind !== 'operation' || typeof value.callId !== 'string') return undefined
   const caller = callerOf(value.caller)
@@ -179,7 +180,7 @@ function originOf(value: unknown): TaskOrigin | undefined {
 }
 
 function progressOf(value: unknown): TaskProgress | undefined {
-  if (!isRecord(value) || typeof value.message !== 'string' || typeof value.updatedAt !== 'string') return undefined
+  if (!isPlainRecord(value) || typeof value.message !== 'string' || typeof value.updatedAt !== 'string') return undefined
   return {
     message: value.message,
     ...(value.data === undefined ? {} : { data: value.data as JsonValue }),
@@ -188,6 +189,6 @@ function progressOf(value: unknown): TaskProgress | undefined {
 }
 
 function errorOf(value: unknown): TaskError | undefined {
-  if (!isRecord(value) || typeof value.code !== 'string' || typeof value.message !== 'string') return undefined
+  if (!isPlainRecord(value) || typeof value.code !== 'string' || typeof value.message !== 'string') return undefined
   return { code: value.code, message: value.message }
 }

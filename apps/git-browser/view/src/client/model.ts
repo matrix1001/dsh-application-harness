@@ -89,11 +89,6 @@ export interface FailureInfo {
   readonly message: string
 }
 
-/** A successful call's value, or `undefined` for any other outcome. */
-export function valueOf(outcome: CallOutcome): unknown {
-  return outcome.status === 'success' ? outcome.result : undefined
-}
-
 /**
  * The failure to show for a non-success outcome. A cancelled call has no host
  * message of its own, so the page's fallback copy is used; a success that the
@@ -247,7 +242,7 @@ export function showOf(value: unknown): ShowFace | undefined {
 export type WorktreeGroup = 'staged' | 'unstaged' | 'untracked' | 'conflict'
 
 /** The group order as a constant (the group id is code, its label is copy). */
-export const WORKTREE_GROUPS: readonly WorktreeGroup[] = ['staged', 'unstaged', 'untracked', 'conflict']
+const WORKTREE_GROUPS: readonly WorktreeGroup[] = ['staged', 'unstaged', 'untracked', 'conflict']
 
 /** One non-empty worktree section. */
 export interface WorktreeSection {

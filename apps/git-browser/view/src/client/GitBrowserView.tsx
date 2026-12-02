@@ -19,7 +19,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
-import { EmptyState, NoticeLayer, TabBar, useNotice, usePageEscape, useUiChoice, useUiField, useViewportReport } from '@matrix1001/dsh-application-harness-client-chrome'
+import { EmptyState, NoticeLayer, TabBar, useNotice, usePageEscape, useScrollMemory, useUiChoice, useUiField } from '@matrix1001/dsh-application-harness-client-chrome'
 import type { ApplicationViewProps } from '@matrix1001/dsh-application-harness-client-applications/client'
 import type { JsonValue } from '@matrix1001/dsh-application-harness-host-bridge/client'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -133,7 +133,7 @@ export function GitBrowserPage({ locale, ...props }: GitBrowserPageProps) {
  * @param props - the shell's call face and the bound translator.
  * @returns the page chrome and the workbench body.
  */
-export function GitBrowserView({ call, cancel, ui, pageContext, viewport, t, openManagement }: GitBrowserViewProps) {
+export function GitBrowserView({ call, cancel, ui, pageContext, t, openManagement }: GitBrowserViewProps) {
   // A page instance id is what lets a peer confirmation appear in this page.
   useEffect(() => pageContext.report({ label: t('app.name') }), [pageContext, t])
   const callRef = useRef(call)
@@ -150,7 +150,7 @@ export function GitBrowserView({ call, cancel, ui, pageContext, viewport, t, ope
   const [openFormOpen, setOpenFormOpen] = useState(true)
   const [status, setStatus] = useState<StatusFace>()
   const [log, setLog] = useState<LogFace>()
-  const [logLimit, setLogLimit] = useState(LOG_PAGE_SIZE)
+  const [logLimit, setLogLimit] = useUiField<number>(ui, 'logLimit', LOG_PAGE_SIZE, (value): value is number => typeof value === 'number' && value >= LOG_PAGE_SIZE && value <= LOG_PAGE_MAX && value % LOG_PAGE_SIZE === 0)
   const [diff, setDiff] = useState<ReturnType<typeof diffOf>>()
   const [show, setShow] = useState<ShowFace>()
   const [selection, setSelection] = useState<StatusFile>()
@@ -161,7 +161,6 @@ export function GitBrowserView({ call, cancel, ui, pageContext, viewport, t, ope
   const [diffError, setDiffError] = useState<string>()
   const [showError, setShowError] = useState<string>()
   const [restoreNote, setRestoreNote] = useState<string>()
-  useViewportReport(viewport, `git:${tab}:${status?.root ?? ''}`, status !== undefined)
   const { notice, notify } = useNotice()
   const restored = useRef(false)
   /** Latest file/commit detail read; an older answer is dropped. */
@@ -218,14 +217,13 @@ export function GitBrowserView({ call, cancel, ui, pageContext, viewport, t, ope
     if (target === '') return
     // A new repository read invalidates any detail answer still in flight.
     detailSeq.current += 1
-    // A refresh keeps the workbench on screen while it re-reads; only opening a
-    // different repository may clear the previous one. A failed refresh must not
-    // turn a readable workbench into an empty page.
-    const refreshing = preserveSelection && status !== undefined
     setRecentOpen(false)
     setFailure(undefined)
     setBusy('open')
-    if (!refreshing) {
+    // A refresh or a mount-restore keeps the workbench (and its paging) on
+    // screen; only opening a different repository clears them. A failed refresh
+    // must not turn a readable workbench into an empty page.
+    if (!preserveSelection) {
       setSelection(undefined)
       setDiff(undefined)
       setCommitHash(undefined)
@@ -252,7 +250,7 @@ export function GitBrowserView({ call, cancel, ui, pageContext, viewport, t, ope
     setPath(statusFace.root)
     setOpenFormOpen(false)
     setRecent(rememberRepo(statusFace.root))
-    const logResult = await request('log', { path: statusFace.root, limit: refreshing ? logLimit : LOG_PAGE_SIZE })
+    const logResult = await request('log', { path: statusFace.root, limit: preserveSelection ? logLimit : LOG_PAGE_SIZE })
     if (logResult.cancelled === true) { setBusy(undefined); return }
     const logFace = logResult.failure === undefined ? logOf(logResult.value) : undefined
     if (logFace === undefined) {
@@ -260,7 +258,6 @@ export function GitBrowserView({ call, cancel, ui, pageContext, viewport, t, ope
       // valid content, so a history failure stays in the history pane.
       setLogError((logResult.failure ?? { message: t('view.malformed') }).message)
     } else {
-      if (!refreshing) setLogLimit(LOG_PAGE_SIZE)
       setLog(logFace)
       setLogError(undefined)
     }
@@ -435,6 +432,15 @@ export function GitBrowserView({ call, cancel, ui, pageContext, viewport, t, ope
   const commits = log?.commits ?? []
   const detailCommit = commitHash === undefined ? undefined : commits.find((commit) => commit.hash === commitHash)
   const detailOpen = tab === 'worktree' ? selection !== undefined : detailCommit !== undefined
+  const listRef = useRef<HTMLElement>(null)
+  const detailRef = useRef<HTMLElement>(null)
+  useScrollMemory(listRef, { key: `git:list:${tab}:${path}`, ready: status !== undefined })
+  useScrollMemory(detailRef, {
+    key: detailOpen
+      ? `git:detail:${tab}:${path}:${tab === 'worktree' ? `${selection?.path ?? ''}:${fileSide}` : commitHash ?? ''}`
+      : undefined,
+    ready: detailOpen && (tab === 'worktree' ? (selection === undefined || diff !== undefined) : (detailCommit === undefined || show !== undefined)),
+  })
 
   // The detail overlays the list on narrow and medium content widths; move the
   // reading focus with it and put it back on the row that opened it.
@@ -576,7 +582,7 @@ export function GitBrowserView({ call, cancel, ui, pageContext, viewport, t, ope
             data-git-tab={tab}
             data-git-show-detail={detailOpen ? 'true' : 'false'}
           >
-            <section className={css.listPane} data-git-list>
+            <section className={css.listPane} data-git-list ref={listRef}>
               {tab === 'worktree' ? (
                 <>
                   <div className={css.listHead} data-git-list-head>
@@ -685,7 +691,7 @@ export function GitBrowserView({ call, cancel, ui, pageContext, viewport, t, ope
               )}
             </section>
 
-            <section className={css.detailPane} data-git-detail>
+            <section className={css.detailPane} data-git-detail ref={detailRef}>
               {detailOpen ? (
                 <button ref={backRef} type="button" className={css.backBtn} onClick={goBack} data-git-back>{t('view.back')}</button>
               ) : null}

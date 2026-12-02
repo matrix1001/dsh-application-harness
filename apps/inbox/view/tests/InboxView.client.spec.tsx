@@ -51,6 +51,40 @@ function makeProps(call: Call, overrides: Partial<ApplicationViewProps> = {}): A
   }
 }
 
+/** The shell's per-application view-state store, as the page receives it. */
+function uiStore(): NonNullable<ApplicationViewProps['ui']> {
+  type Snapshot = ReturnType<NonNullable<ApplicationViewProps['ui']>['getSnapshot']>
+  let snapshot: Record<string, unknown> = {}
+  const listeners = new Set<() => void>()
+  return {
+    getSnapshot: () => snapshot as Snapshot,
+    set: (patch) => {
+      const next = { ...snapshot }
+      for (const [key, value] of Object.entries(patch)) {
+        if (value === undefined) delete next[key]
+        else next[key] = value
+      }
+      snapshot = next
+      for (const listener of listeners) listener()
+    },
+    subscribe: (listener) => {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+  }
+}
+
+/** jsdom computes no layout: the heights the reader memory clamps against. */
+function stubScrollMetrics(scrollHeight = 1000, clientHeight = 200): () => void {
+  const proto = HTMLElement.prototype as unknown as { scrollHeight?: unknown; clientHeight?: unknown }
+  Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => scrollHeight })
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => clientHeight })
+  return () => {
+    delete proto.scrollHeight
+    delete proto.clientHeight
+  }
+}
+
 function makeBackend(entriesIn: EntryFixture[] = [baseEntry, second], sourcesIn: SourceFixture[] = sources) {
   const entries = entriesIn.map(entry => ({ ...entry }))
   const knownSources = sourcesIn.map(source => ({ ...source }))
@@ -307,7 +341,7 @@ describe('inbox view', () => {
       ok: true as const,
       value: { ref: { appId: 'todo', type: 'task', id: 't9' }, title: 'Write the thing' },
     }))
-    const view = render(<InboxView {...makeProps(backend.call, { resolveObject, navigation: { open, back: vi.fn(), canBack: () => false } })} t={t} />)
+    const view = render(<InboxView {...makeProps(backend.call, { resolveObject, navigation: { open, back: vi.fn(), canBack: () => false, consumeRoute: vi.fn() } })} t={t} />)
     await waitFor(() => { expect(node(view.container, '[data-inbox-entry="e9"]')).toBeTruthy() })
     fireEvent.click(node(view.container, '[data-inbox-entry="e9"]'))
     await waitFor(() => { expect(node(view.container, '[data-inbox-task-ref="t9"]').textContent).toContain('Write the thing') })
@@ -948,11 +982,13 @@ describe('paging and first-read failure', () => {
     const backend = makeBackend()
     const pageContext = { report: vi.fn(() => () => undefined) }
     const route = { appId: 'inbox', record: { appId: 'inbox', kind: 'entry', id: 'e1' }, view: 'saved', nonce: 'return-1' }
-    const view = render(<InboxView {...makeProps(backend.call, { pageContext, route })} t={t} />)
+    const navigation = { open: vi.fn(), back: vi.fn(), canBack: () => false, consumeRoute: vi.fn() }
+    const view = render(<InboxView {...makeProps(backend.call, { pageContext, route, navigation })} t={t} />)
     await waitFor(() => { expect(node(view.container, '[data-inbox-reader]').textContent).toContain('line one') })
     expect(view.getByRole('tab', { name: /稍后读/ }).getAttribute('aria-selected')).toBe('true')
     await waitFor(() => { expect(document.activeElement).toBe(node(view.container, '[data-inbox-reader]')) })
     expect(node(view.container, '[data-inbox-reader]').getAttribute('aria-label')).toBe('One')
+    expect(navigation.consumeRoute).toHaveBeenCalledTimes(1)
   })
 
   it('returns to the list with a notice when the routed entry is gone', async () => {
@@ -1591,9 +1627,145 @@ describe('responsive container', () => {
     expect(singlePane).toMatch(/\.listHidden\s*\{\s*display:\s*none/u)
     expect(singlePane).toMatch(/\.readerEmpty\s*\{\s*display:\s*none/u)
     expect(singlePane).toMatch(/\.back\s*\{\s*display:\s*inline-flex/u)
+    expect(stylesheet).toMatch(/\.readerBody\s*\{[^}]*max-width:\s*var\(--app-content-width-reading/u)
+    expect(stylesheet).toMatch(/\.readerBody\s*\{[^}]*margin-inline:\s*auto/u)
     const narrow = stylesheet.slice(narrowAt)
     expect(narrow).toMatch(/\.tools\s*\{[^}]*flex-wrap:\s*nowrap/u)
     expect(narrow).toMatch(/\.listSummary\s*\{\s*display:\s*flex/u)
     expect(narrow).toMatch(/\.listSummaryText\s*\{\s*display:\s*none/u)
+  })
+})
+
+describe('page state across a remount', () => {
+  it('reopens the selected entry after the page unmounts and mounts again', async () => {
+    const backend = makeBackend()
+    const ui = uiStore()
+    const first = render(<InboxView {...makeProps(backend.call, { ui })} t={t} language="en" />)
+    await waitFor(() => { expect(node(first.container, '[data-inbox-entry="e1"]')).toBeTruthy() })
+    fireEvent.click(node(first.container, '[data-inbox-entry="e1"]'))
+    await waitFor(() => { expect(node(first.container, '[data-inbox-reader-content]').textContent).toContain('line one') })
+    first.unmount()
+
+    const second = render(<InboxView {...makeProps(backend.call, { ui })} t={t} language="en" />)
+    await waitFor(() => { expect(node(second.container, '[data-inbox-reader-content]').textContent).toContain('line one') })
+    expect(node(second.container, '[data-inbox-reader]').getAttribute('aria-label')).toBe('One')
+  })
+
+  it('restores the reader scroll position after the page unmounts and mounts again', async () => {
+    const restore = stubScrollMetrics()
+    try {
+      const backend = makeBackend()
+      const ui = uiStore()
+      const first = render(<InboxView {...makeProps(backend.call, { ui })} t={t} language="en" />)
+      await waitFor(() => { expect(node(first.container, '[data-inbox-entry="e1"]')).toBeTruthy() })
+      fireEvent.click(node(first.container, '[data-inbox-entry="e1"]'))
+      await waitFor(() => { expect(node(first.container, '[data-inbox-reader-content]').textContent).toContain('line one') })
+      const reader = node(first.container, '[data-inbox-reader]')
+      act(() => {
+        reader.scrollTop = 420
+        reader.dispatchEvent(new Event('scroll'))
+      })
+      first.unmount()
+
+      const second = render(<InboxView {...makeProps(backend.call, { ui })} t={t} language="en" />)
+      await waitFor(() => { expect(node(second.container, '[data-inbox-reader-content]').textContent).toContain('line one') })
+      expect(node(second.container, '[data-inbox-reader]').scrollTop).toBe(420)
+    } finally {
+      restore()
+    }
+  })
+})
+
+describe('inbox list and sources state across a remount', () => {
+  it('restores the sources tab scroll position', async () => {
+    const restore = stubScrollMetrics()
+    try {
+      const backend = makeBackend()
+      const ui = uiStore()
+      const first = render(<InboxView {...makeProps(backend.call, { ui })} t={t} />)
+      await waitFor(() => { expect(node(first.container, '[data-inbox-entry="e1"]')).toBeTruthy() })
+      fireEvent.click(tabButton(first.container, '来源'))
+      await waitFor(() => { expect(node(first.container, '[data-inbox-sources]')).toBeTruthy() })
+      const scroller = node(first.container, '[data-inbox-sources]')
+      act(() => {
+        scroller.scrollTop = 200
+        scroller.dispatchEvent(new Event('scroll'))
+      })
+      first.unmount()
+
+      const second = render(<InboxView {...makeProps(backend.call, { ui })} t={t} />)
+      await waitFor(() => { expect(node(second.container, '[data-inbox-sources]')).toBeTruthy() })
+      expect(node(second.container, '[data-inbox-sources]').scrollTop).toBe(200)
+    } finally {
+      restore()
+    }
+  })
+
+  it('restores the group entries that were loaded before the remount', async () => {
+    const many = Array.from({ length: 20 }, (_, index) => ({
+      ...baseEntry,
+      id: `m${String(index)}`,
+      title: `Many ${String(index)}`,
+      externalId: `many-${String(index)}`,
+      publishedAt: 100 - index,
+    }))
+    const backend = makeBackend(many, [sources[0]!])
+    const ui = uiStore()
+    const first = render(<InboxView {...makeProps(backend.call, { ui })} t={t} />)
+    await waitFor(() => { expect(node(first.container, '[data-inbox-group="rss:a"]')).toBeTruthy() })
+    expect(first.container.querySelectorAll('[data-inbox-group="rss:a"] [data-inbox-entry]')).toHaveLength(5)
+    fireEvent.click(node(first.container, '[data-inbox-group-more="rss:a"]'))
+    await waitFor(() => { expect(first.container.querySelectorAll('[data-inbox-group="rss:a"] [data-inbox-entry]')).toHaveLength(15) })
+    first.unmount()
+
+    const second = render(<InboxView {...makeProps(backend.call, { ui })} t={t} />)
+    await waitFor(() => { expect(second.container.querySelectorAll('[data-inbox-group="rss:a"] [data-inbox-entry]')).toHaveLength(15) })
+  })
+
+  it('restores the flat page that was loaded before the remount', async () => {
+    const many = Array.from({ length: 60 }, (_, index) => ({
+      ...baseEntry,
+      id: `f${String(index)}`,
+      title: `Flat ${String(index)}`,
+      externalId: `flat-${String(index)}`,
+      publishedAt: 100 - index,
+    }))
+    const backend = makeBackend(many, [sources[0]!])
+    const ui = uiStore()
+    const first = render(<InboxView {...makeProps(backend.call, { ui })} t={t} />)
+    await waitFor(() => { expect(node(first.container, '[data-inbox-entry]')).toBeTruthy() })
+    fireEvent.click(node(first.container, '[data-inbox-layout="time"]'))
+    await waitFor(() => { expect(first.container.querySelectorAll('[data-inbox-entry]')).toHaveLength(50) })
+    fireEvent.click(node(first.container, '[data-inbox-load-more]'))
+    await waitFor(() => { expect(first.container.querySelectorAll('[data-inbox-entry]')).toHaveLength(60) })
+    first.unmount()
+
+    const second = render(<InboxView {...makeProps(backend.call, { ui })} t={t} />)
+    await waitFor(() => { expect(second.container.querySelectorAll('[data-inbox-entry]')).toHaveLength(60) })
+  })
+
+  it('restores a manual group with the need-read filter', async () => {
+    const manual = Array.from({ length: 20 }, (_, index) => ({
+      ...baseEntry,
+      id: `man${String(index)}`,
+      sourceId: undefined,
+      sourceKind: 'manual',
+      externalId: `manual-${String(index)}`,
+      title: `Manual ${String(index)}`,
+      publishedAt: 100 - index,
+      needRead: true,
+    }))
+    const backend = makeBackend(manual, [])
+    const ui = uiStore()
+    const first = render(<InboxView {...makeProps(backend.call, { ui })} t={t} />)
+    await waitFor(() => { expect(node(first.container, '[data-inbox-group="manual"]')).toBeTruthy() })
+    fireEvent.click(node(first.container, '[data-inbox-filter="need"]'))
+    await waitFor(() => { expect(first.container.querySelectorAll('[data-inbox-group="manual"] [data-inbox-entry]')).toHaveLength(5) })
+    fireEvent.click(node(first.container, '[data-inbox-group-more="manual"]'))
+    await waitFor(() => { expect(first.container.querySelectorAll('[data-inbox-group="manual"] [data-inbox-entry]')).toHaveLength(15) })
+    first.unmount()
+
+    const second = render(<InboxView {...makeProps(backend.call, { ui })} t={t} />)
+    await waitFor(() => { expect(second.container.querySelectorAll('[data-inbox-group="manual"] [data-inbox-entry]')).toHaveLength(15) })
   })
 })

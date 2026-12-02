@@ -36,7 +36,7 @@ export type ApplicationsRemote = TypertRemoteNamespaceMap['applications']
 export const PROGRESS_LIMIT = 20
 
 /** How many history records `history()` asks for. */
-export const HISTORY_LIMIT = 50
+const HISTORY_LIMIT = 50
 
 /** One in-flight call as the management task view sees it. */
 export interface RunningCall {
@@ -351,13 +351,6 @@ export class ApplicationsShell {
     return this.readAction(() => this.list())
   }
 
-  /**
-   * Read the recent call records — one application's, when named. The filter
-   * rides the WIRE (`history(limit, target)`), never a client-side pass over a
-   * global window: a busy application would otherwise crowd the one being
-   * looked at out of its own history.
-   * @param appId - the application whose calls to read; absent = every target.
-   */
   /** Read one application's unified-store data facts for the management page. */
   async dataInfo(appId: string): Promise<AppDataInfo> {
     return await this.remoteValue(() => this.remote.dataInfo(appId))
@@ -403,6 +396,13 @@ export class ApplicationsShell {
     return await this.remoteValue(() => this.remote.dataPruneBackups(keep))
   }
 
+  /**
+   * Read the recent call records — one application's, when named. The filter
+   * rides the WIRE (`history(limit, target)`), never a client-side pass over a
+   * global window: a busy application would otherwise crowd the one being
+   * looked at out of its own history.
+   * @param appId - the application whose calls to read; absent = every target.
+   */
   async loadHistory(appId?: string): Promise<void> {
     const epoch = ++this.historyEpoch
     this.patch({ historyTarget: appId, historyLoaded: false, historyReading: true, historyFailed: false })
@@ -798,14 +798,6 @@ export class ApplicationsShell {
   }
 
   /**
-   * Set or clear one operation's user policy, then re-read the table. The write
-   * is checked before the read: a failed save is never shown as effective.
-   * @param appId - the target application.
-   * @param op - the operation.
-   * @param policy - the override.
-   * @returns whether the policy was really saved.
-   */
-  /**
    * Enable or disable one application, then re-read the rows. The write is
    * checked before the list: a failed activation change is not shown as done.
    * @param appId - the application.
@@ -885,6 +877,14 @@ export class ApplicationsShell {
     }
   }
 
+  /**
+   * Set or clear one operation's user policy, then re-read the table. The write
+   * is checked before the read: a failed save is never shown as effective.
+   * @param appId - the target application.
+   * @param op - the operation.
+   * @param policy - the override.
+   * @returns whether the policy was really saved.
+   */
   setPolicy(appId: string, op: string, policy: OperationPolicy): Promise<boolean> {
     return this.command(
       () => this.remote.setPolicy(appId, op, policy),
@@ -953,12 +953,6 @@ export class ApplicationsShell {
 
   // ---- internals ------------------------------------------------------------
 
-  /**
-   * One read: run it, patch the state on success, record the failure otherwise.
-   * A read does NOT clear the error line: a later successful read must not
-   * present a failed approval as if nothing had gone wrong — only a command
-   * that really succeeded does that.
-   */
   /** One Remote answer as a plain value (a Remote failure is thrown, not faked). */
   private async remoteValue<T>(run: () => Promise<RemoteResult<T>>): Promise<T> {
     const result = await run()
@@ -966,6 +960,12 @@ export class ApplicationsShell {
     return result.value
   }
 
+  /**
+   * One read: run it, patch the state on success, record the failure otherwise.
+   * A read does NOT clear the error line: a later successful read must not
+   * present a failed approval as if nothing had gone wrong — only a command
+   * that really succeeded does that.
+   */
   private async read<T>(
     run: () => Promise<RemoteResult<T>>,
     apply: (value: T) => Partial<ApplicationsState>,

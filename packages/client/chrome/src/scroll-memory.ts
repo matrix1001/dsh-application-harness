@@ -65,6 +65,8 @@ export interface ScrollMemoryOptions {
    * one the last visit left) untouched until it is.
    */
   readonly ready: boolean
+  /** Which offset to remember; horizontal boards use `left`. Default `top`. */
+  readonly axis?: 'top' | 'left'
   /**
    * Where to keep the position; this module's own memory when omitted. A
    * caller-owned memory must outlive the component (the position is read on
@@ -76,6 +78,7 @@ export interface ScrollMemoryOptions {
 /** One area's live bookkeeping. */
 interface Area {
   key: string
+  axis: 'top' | 'left'
   /** The position still being restored into, absent once reached or abandoned. */
   target: number | undefined
   /** The newest position this area was seen at (the value a leave records). */
@@ -90,6 +93,7 @@ interface Area {
  */
 export function useScrollMemory(ref: RefObject<HTMLElement | null>, options: ScrollMemoryOptions): void {
   const { key, ready } = options
+  const axis = options.axis ?? 'top'
   const memory = options.memory ?? ownMemory
   const area = useRef<Area | undefined>(undefined)
 
@@ -102,24 +106,31 @@ export function useScrollMemory(ref: RefObject<HTMLElement | null>, options: Scr
       area.current = undefined
       return
     }
-    const entered = area.current?.key !== key
+    const entered = area.current?.key !== key || area.current?.axis !== axis
     const state: Area = entered
-      ? { key, target: memory.get(key), last: memory.get(key) ?? element.scrollTop }
+      ? { key, axis, target: memory.get(key), last: memory.get(key) ?? (axis === 'left' ? element.scrollLeft : element.scrollTop) }
       : area.current!
     area.current = state
 
-    const clamp = (top: number): number => Math.max(0, Math.min(top, element.scrollHeight - element.clientHeight))
+    const offset = (): number => axis === 'left' ? element.scrollLeft : element.scrollTop
+    const move = (next: number): void => {
+      if (axis === 'left') element.scrollLeft = next
+      else element.scrollTop = next
+    }
+    const clamp = (target: number): number => axis === 'left'
+      ? Math.max(0, Math.min(target, element.scrollWidth - element.clientWidth))
+      : Math.max(0, Math.min(target, element.scrollHeight - element.clientHeight))
     const restore = (): void => {
       const target = state.target
       if (target === undefined) return
-      element.scrollTop = clamp(target)
+      move(clamp(target))
       // Reached (or the content simply is not taller than that): done. A short
       // content keeps the target pending, so growth gets another try.
       if (clamp(target) >= target) state.target = undefined
     }
 
     const onScroll = (): void => {
-      const at = element.scrollTop
+      const at = offset()
       // Our own restoring write (or its clamp) is not the human moving.
       if (state.target !== undefined && Math.abs(at - clamp(state.target)) <= 1) return
       state.target = undefined
@@ -132,7 +143,7 @@ export function useScrollMemory(ref: RefObject<HTMLElement | null>, options: Scr
     // never visited): leaving the previous area's offset on screen would show
     // the new one halfway down. A re-run for the SAME area (its readiness
     // changed) is not an entry and must not move anything.
-    if (entered && state.target === undefined) element.scrollTop = 0
+    if (entered && state.target === undefined) move(0)
 
     const watching = ready ? watchGrowth(element, () => { if (state.target !== undefined) restore() }) : undefined
     if (ready) restore()
@@ -142,7 +153,7 @@ export function useScrollMemory(ref: RefObject<HTMLElement | null>, options: Scr
       watching?.()
       memory.set(state.key, state.last)
     }
-  }, [ref, key, ready, memory])
+  }, [ref, key, ready, memory, axis])
 }
 
 /**
@@ -169,7 +180,7 @@ function watchGrowth(element: HTMLElement, onChange: () => void): () => void {
   }
 }
 
-/** Forget every remembered position (the framework's own tests, and a page that is truly gone). */
+/** Forget every remembered position (the framework's own tests). */
 export function clearScrollMemory(): void {
   positions.clear()
 }

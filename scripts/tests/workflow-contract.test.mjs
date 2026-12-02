@@ -45,7 +45,10 @@ test('release workflow publishes the tag notes as the Release body', () => {
   const text = readFileSync(join(WORKFLOWS, 'release.yml'), 'utf8')
   assert.match(text, /git tag -l --format='%\(contents\)'/u)
   assert.match(text, /verify-release-notes\.mjs/u)
-  assert.match(text, /body_path: release-notes\.md/u)
+  // Outside the checkout: the release gate judges a clean tree, so an untracked
+  // notes file in the repository root would fail it before the tarball is built.
+  assert.match(text, /\$RUNNER_TEMP\/release-notes\.md/u)
+  assert.match(text, /body_path: \$\{\{ runner\.temp \}\}\/release-notes\.md/u)
   assert.doesNotMatch(text, /generate_release_notes: true/u)
 })
 
@@ -55,4 +58,12 @@ test('CI gate bootstraps the profile before the platform preflight', () => {
   const gate = text.indexOf('node scripts/gate.mjs')
   assert.ok(setup >= 0, 'CI gate must bootstrap the application-harness profile')
   assert.ok(gate > setup, 'the profile must exist before the gate runs the platform preflight')
+})
+
+test('release workflow fetches the annotated tag before reading its notes', () => {
+  const text = readFileSync(join(WORKFLOWS, 'release.yml'), 'utf8')
+  const fetch = text.indexOf('git fetch --force --no-tags origin')
+  const read = text.indexOf("git tag -l --format='%(contents)'")
+  assert.ok(fetch >= 0, 'the release workflow must fetch the annotated tag object')
+  assert.ok(read > fetch, 'the annotated tag must be fetched before %(contents) is read')
 })

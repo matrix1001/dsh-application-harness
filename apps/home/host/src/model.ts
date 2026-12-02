@@ -18,7 +18,7 @@ export const HOME_NAMESPACE = 'home'
 /** The durable document version this application reads and writes. */
 export const HOME_SCHEMA_VERSION = 2
 /** The declaration version (kept in step with the package version). */
-export const HOME_VERSION = '0.1.2'
+export const HOME_VERSION = '0.1.3-dev.0'
 /** The application's display identity. */
 export const HOME_NAME = '主页'
 /** One line about what the application is for. */
@@ -26,6 +26,8 @@ export const HOME_DESCRIPTION = '今天要做什么、有什么新变化'
 
 /** The most change rows one application contributes to the feed. */
 export const MAX_CHANGES_PER_APP = 5
+/** The most change rows one inbox source contributes, so a busy pull cannot take the feed. */
+const MAX_CHANGES_PER_SOURCE = 2
 /** The preview rows one card shows. */
 export const PREVIEW_LIMIT = 3
 /** How far back the derived change feed looks. */
@@ -258,6 +260,12 @@ export interface ChangeItem {
   readonly at: number
   /** Inbox only: the source's display name. */
   readonly source?: string
+  /** Inbox only: how many entries of one source pull this row stands for (absent for a single entry). */
+  readonly count?: number
+  /** Inbox only: how many matching entries the source holds in total. */
+  readonly sourceTotal?: number
+  /** Inbox only: whether the source list was truncated before this row was built. */
+  readonly more?: boolean
   /** Todo only: the due date the change carries. */
   readonly dueDate?: string
   /** Todo only: the task's priority when known. */
@@ -298,10 +306,18 @@ export interface Overview {
 /** One inbox source row the change feed derives from. */
 export interface ChangeInboxSource {
   readonly id: string
+  /** The source row's stable id; the feed groups one source's pull under it. */
+  readonly sourceId?: string
   readonly title: string
+  /** When the entry first entered the inbox; an update moves only `fetchedAt`. */
+  readonly createdAt?: number
   readonly fetchedAt?: number
   readonly publishedAt?: number
   readonly source?: string
+  /** How many matching entries the source holds in total. */
+  readonly sourceTotal?: number
+  /** Whether the read returned only the newest slice of the source. */
+  readonly sourceHasMore?: boolean
 }
 /** One todo source row the change feed derives from. */
 export interface ChangeTodoSource {
@@ -330,11 +346,22 @@ export interface ChangeSources {
   readonly notes: readonly ChangeNoteSource[]
 }
 
+/** One source's pull: the rows it created at the same arrival instant. */
+interface InboxBatch {
+  sourceId?: string
+  source?: string
+  kind: ChangeKind
+  at: number
+  items: ChangeInboxSource[]
+}
+
 /**
  * Derive "what changed since the user last cleared" from the current records.
  * An item is included when its own change instant is newer than the matching
  * cursor and inside the seven-day window; each application contributes at most
- * {@link MAX_CHANGES_PER_APP} rows. This is a projection, not a durable log: a
+ * {@link MAX_CHANGES_PER_APP} rows. Inbox rows are grouped per source pull and
+ * carry a `count`, so one busy feed cannot fill the feed; each source still
+ * contributes at most two rows. This is a projection, not a durable log: a
  * deleted record simply stops appearing.
  * @param sources - the three normalized source lists.
  * @param seenAt - the per-application cursors.
@@ -346,20 +373,67 @@ export function deriveChanges(sources: ChangeSources, seenAt: SeenAt, now: numbe
   const windowStart = now - CHANGE_WINDOW_MS
   const rows: ChangeItem[] = []
 
-  const inboxRows = sources.inbox.flatMap((source): ChangeItem[] => {
+  // Inbox entries arrive in pulls: one source can write dozens of records at
+  // the same instant. A row per record would let that one pull take the whole
+  // feed, so each (source, pull) becomes one row with a count, and a source
+  // still gets at most MAX_CHANGES_PER_SOURCE rows. The representative record
+  // is the newest published one, so opening the row lands on real content.
+  const batches = new Map<string, InboxBatch>()
+  for (const source of sources.inbox) {
     const at = source.fetchedAt ?? source.publishedAt
-    if (at === undefined || at <= seenAt.inbox || at < windowStart) return []
-    return [{
-      id: source.id,
+    if (at === undefined || at <= seenAt.inbox || at < windowStart) continue
+    const sourceKey = source.sourceId ?? source.source
+    const kind: ChangeKind = source.createdAt !== undefined && source.fetchedAt !== undefined && source.createdAt < source.fetchedAt
+      ? 'updated'
+      : 'created'
+    // A manual link has no source identity: it stays its own row instead of
+    // being grouped with every other manual link.
+    const key = sourceKey === undefined ? `\u0000${source.id}` : `${sourceKey}\u0000${source.fetchedAt ?? ''}\u0000${kind}`
+    const batch = batches.get(key)
+    if (batch === undefined) {
+      batches.set(key, {
+        ...(source.sourceId === undefined ? {} : { sourceId: source.sourceId }),
+        ...(source.source === undefined ? {} : { source: source.source }),
+        kind,
+        at,
+        items: [source],
+      })
+    } else {
+      batch.items.push(source)
+      if (at > batch.at) batch.at = at
+    }
+  }
+  const inboxRows: ChangeItem[] = []
+  const perSource = new Map<string, number>()
+  const orderedBatches = [...batches.values()].sort((left, right) =>
+    right.at - left.at
+    || (left.sourceId ?? left.source ?? '').localeCompare(right.sourceId ?? right.source ?? ''))
+  for (const batch of orderedBatches) {
+    const sourceKey = batch.sourceId ?? batch.source
+    if (sourceKey !== undefined) {
+      const used = perSource.get(sourceKey) ?? 0
+      if (used >= MAX_CHANGES_PER_SOURCE) continue
+      perSource.set(sourceKey, used + 1)
+    }
+    const newest = [...batch.items].sort((left, right) =>
+      (right.publishedAt ?? right.fetchedAt ?? 0) - (left.publishedAt ?? left.fetchedAt ?? 0)
+      || left.id.localeCompare(right.id))[0]!
+    inboxRows.push({
+      id: newest.id,
       appId: 'inbox',
-      kind: 'created',
-      title: clampText(source.title, MAX_CHANGE_TITLE),
-      at,
-      ...(source.source === undefined ? {} : { source: source.source }),
-    }]
-  })
-  inboxRows.sort((left, right) => right.at - left.at || left.id.localeCompare(right.id))
-  rows.push(...inboxRows.slice(0, MAX_CHANGES_PER_APP))
+      kind: batch.kind,
+      title: clampText(newest.title, MAX_CHANGE_TITLE),
+      at: batch.at,
+      ...(batch.source === undefined ? {} : { source: batch.source }),
+      ...(batch.items.length > 1 ? { count: batch.items.length } : {}),
+      ...(batch.items.some(item => item.sourceTotal !== undefined)
+        ? { sourceTotal: Math.max(...batch.items.map(item => item.sourceTotal ?? 0)) }
+        : {}),
+      ...(batch.items.some(item => item.sourceHasMore === true) ? { more: true } : {}),
+    })
+    if (inboxRows.length >= MAX_CHANGES_PER_APP) break
+  }
+  rows.push(...inboxRows)
 
   const todoRows = sources.todo.flatMap((source): ChangeItem[] => {
     const at = source.updatedAt ?? source.completedAt ?? source.createdAt
@@ -533,7 +607,7 @@ export function buildBriefingPrompt(input: BriefingInput): string {
 }
 
 /** Read one untrusted value as a plain record. */
-function recordOf(value: unknown): Record<string, unknown> | undefined {
+export function recordOf(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 }
 

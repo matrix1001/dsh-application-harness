@@ -39,6 +39,10 @@ export interface AppNavigation {
   back(): void
   /** Switch to another application, guarding the current page first. */
   select(appId: string): Promise<boolean>
+  /** Ask the active page's leave guard without navigating. */
+  canLeaveCurrent(): Promise<boolean>
+  /** Clear the one-shot route once the active page has consumed it. */
+  consumeRoute(): void
   clear(): void
   registerGuard(appId: string, guard: LeaveGuard): () => void
 }
@@ -125,6 +129,16 @@ export function createAppNavigation(host: NavigationHost): AppNavigation {
       this.clear()
       host.select(appId)
       return true
+    },
+    async canLeaveCurrent() {
+      return await canLeave(host.currentAppId())
+    },
+    consumeRoute() {
+      if (snapshot.route === undefined) return
+      setSnapshot({
+        canBack: snapshot.canBack,
+        ...(snapshot.backAppId === undefined ? {} : { backAppId: snapshot.backAppId }),
+      })
     },
     clear() {
       stack.length = 0

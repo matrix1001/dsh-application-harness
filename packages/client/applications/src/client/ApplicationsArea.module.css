@@ -1239,8 +1239,8 @@
 .manageListPane {
   display: flex;
   flex-direction: column;
-  flex: 0 0 280px;
-  width: 280px;
+  flex: 0 0 320px;
+  width: 320px;
   min-width: 0;
   min-height: 0;
   border-right: 1px solid var(--dsw-alias-border-l2);
@@ -2254,6 +2254,7 @@
 }
 
 .networkPage {
+  /* scale-exempt: a compact settings form, not a page content measure */
   max-width: 620px;
 }
 

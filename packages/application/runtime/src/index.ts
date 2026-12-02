@@ -71,6 +71,15 @@ export function apply(ctx: Context, config: ApplicationRuntimeConfig): void {
   ctx.provide('applications', runtime)
 }
 
+/** The only storage face an application row may receive at mount time. */
+export interface MountableStore {
+  /** Bind the application's capability door in its start hook. */
+  attach(access: { use<T>(name: 'storage', work: () => T | Promise<T>): Promise<T> }): void
+}
+
+/** A namespace-scoped handle factory handed to an application's mount factory. */
+export type ApplicationStoreFactory<TStore extends MountableStore = MountableStore> = (namespace: string) => TStore
+
 /**
  * Mount one application on the composition's runtime and tie its life to the
  * calling row: registration now, `stop` + `unregister` when the row unloads.
@@ -92,18 +101,9 @@ export function apply(ctx: Context, config: ApplicationRuntimeConfig): void {
  * start hook settles (a call made then is `unavailable`, and the panel shows
  * the state), which is the application's own work rather than the row's load.
  * @param ctx - the calling row's context (with the runtime injected).
- * @param declaration - the application declaration.
+ * @param declarationOrFactory - the application declaration, or a factory that receives the row's store factory.
  * @returns the registration handle, once the application is mounted.
  */
-/** The only storage face an application row may receive at mount time. */
-export interface MountableStore {
-  /** Bind the application's capability door in its start hook. */
-  attach(access: { use<T>(name: 'storage', work: () => T | Promise<T>): Promise<T> }): void
-}
-
-/** A namespace-scoped handle factory handed to an application's mount factory. */
-export type ApplicationStoreFactory<TStore extends MountableStore = MountableStore> = (namespace: string) => TStore
-
 export async function mountApplication<TStore extends MountableStore = MountableStore>(
   ctx: Context,
   declarationOrFactory: AppDeclaration | ((store: ApplicationStoreFactory<TStore>) => AppDeclaration),

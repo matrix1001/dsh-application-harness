@@ -25,6 +25,7 @@ import { after, before, describe, it } from 'node:test'
 import { chromium } from 'playwright'
 import { resolveChrome } from '../../scripts/playwright-chrome.mjs'
 import { BROWSER_LOCALE, ROOT, startInstance } from './harness.mjs'
+import { dismissAppOnboarding, dismissOverlays, openApplications, openManagement } from './shell.mjs'
 
 let instance
 let browser
@@ -50,74 +51,14 @@ before(async () => {
   })
   await page.goto(instance.url, { waitUntil: 'domcontentloaded', timeout: 60_000 })
   await page.waitForLoadState('networkidle', { timeout: 60_000 }).catch(() => undefined)
-  await dismissOverlays()
-  await openApplications()
+  await dismissOverlays(page)
+  await openApplications(page)
 })
 
 after(async () => {
   await browser?.close()
   await instance?.stop()
 })
-
-/**
- * Close first-boot overlays. A fresh isolated home shows the platform's preview
- * note and may open the workspace picker; both mount a modal mask that would
- * otherwise intercept every click.
- */
-async function dismissOverlays() {
-  // The preview note mounts after the shell; wait for it rather than racing it.
-  const cont = page.locator('button[aria-label="继续"], button[aria-label="Continue"], button').filter({ hasText: /^(继续|Continue)$/u })
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    if ((await cont.count()) > 0) { await cont.first().click().catch(() => undefined); break }
-    await page.waitForTimeout(250)
-  }
-  await page.keyboard.press('Escape').catch(() => undefined)
-  await page.waitForTimeout(300)
-}
-
-/** Open the applications area once; later calls are a no-op while the rail is up. */
-async function openApplications() {
-  if (await page.locator('[data-app-tabs]').first().isVisible().catch(() => false)) return
-  await dismissOverlays()
-  const entry = page.locator('button[aria-label="应用"], button[aria-label="Applications"]')
-  if (await entry.count()) await entry.first().click()
-  // A fresh home may still ask which workspace to use; pick the seeded one.
-  const picker = page.locator('button[aria-label="选择工作区"], button[aria-label="Choose workspace"]')
-  if (await picker.count()) await picker.first().click().catch(() => undefined)
-  const seeded = page.getByText('browser', { exact: true })
-  if (await seeded.count()) await seeded.first().click().catch(() => undefined)
-  await page.waitForSelector('[data-app-tabs]', { timeout: 60_000 })
-  await dismissAppOnboarding()
-}
-
-/** Open the full management page from the header's app panel. */
-async function openManagement() {
-  if (await page.locator('[data-manage-page]').count() === 0) {
-    await page.locator('[data-app-all]').click()
-    await page.waitForSelector('[data-app-apps-panel]', { timeout: 10_000 })
-    await page.locator('[data-app-manage-list]').click()
-  }
-  await page.waitForSelector('[data-manage-page]', { timeout: 15_000 })
-}
-
-/** Allow or postpone the app-area's first-run capability card before clicking a tab. */
-async function dismissAppOnboarding() {
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    const allow = page.locator('[data-onboarding-action="allow-all"]')
-    if ((await allow.count()) > 0) {
-      await allow.first().click().catch(() => undefined)
-      await page.waitForTimeout(500)
-      continue
-    }
-    const later = page.locator('button').filter({ hasText: /^(稍后|Later)$/u })
-    if ((await later.count()) > 0) {
-      await later.first().click().catch(() => undefined)
-      await page.waitForTimeout(300)
-      continue
-    }
-    break
-  }
-}
 
 describe('browser smoke', () => {
   it('renders every deployed app in the declared default order', async () => {
@@ -132,7 +73,7 @@ describe('browser smoke', () => {
   it('creates and persists a note through the real storage path', async () => {
     await page.locator('[data-app-tab="notes"]').first().click()
     await page.waitForTimeout(500)
-    await dismissAppOnboarding()
+    await dismissAppOnboarding(page)
     await page.waitForSelector('[data-notes-page]', { timeout: 30_000 })
     assert.equal(await page.locator('[data-notes-page]').first().isVisible(), true)
     await page.locator('[data-notes-new]').first().click()
@@ -145,7 +86,7 @@ describe('browser smoke', () => {
   it('opens the inbox application and shows its surface', async () => {
     await page.locator('[data-app-tab="inbox"]').first().click()
     await page.waitForTimeout(500)
-    await dismissAppOnboarding()
+    await dismissAppOnboarding(page)
     await page.waitForSelector('[data-inbox-page]', { timeout: 30_000 })
     assert.equal(await page.locator('[data-inbox-page]').first().isVisible(), true)
     assert.equal(await page.locator('[data-inbox-filter="need"]').count(), 1)
@@ -175,7 +116,7 @@ describe('browser smoke', () => {
   it('opens the todo application on its today view', async () => {
     await page.locator('[data-app-tab="todo"]').first().click()
     await page.waitForTimeout(500)
-    await dismissAppOnboarding()
+    await dismissAppOnboarding(page)
     await page.waitForSelector('[data-todo-page]', { timeout: 30_000 })
     await page.waitForSelector('[data-today-view]', { timeout: 30_000 })
     assert.equal(await page.locator('[data-today-view]').first().isVisible(), true)
@@ -184,7 +125,7 @@ describe('browser smoke', () => {
   it('opens the home dashboard and shows its cards', async () => {
     await page.locator('[data-app-tab="home"]').first().click()
     await page.waitForTimeout(500)
-    await dismissAppOnboarding()
+    await dismissAppOnboarding(page)
     await page.waitForSelector('[data-home-page]', { timeout: 30_000 })
     await page.waitForSelector('[data-home-card="inbox"]', { state: 'attached', timeout: 30_000 })
     assert.equal(await page.locator('[data-home-page]').first().isVisible(), true)
@@ -305,7 +246,7 @@ describe('browser smoke', () => {
   })
 
   it('disables and re-enables an application without losing its data', async () => {
-    await openManagement()
+    await openManagement(page)
     await page.locator('[data-manage-row="notes"]').click()
     await page.waitForSelector('[data-manage-activation]', { timeout: 10_000 })
     await page.locator('[data-manage-activation] button').click()
@@ -313,7 +254,7 @@ describe('browser smoke', () => {
     await page.locator('[data-manage-return]').click()
     await page.waitForSelector('[data-manage-page]', { state: 'detached', timeout: 10_000 })
 
-    await openManagement()
+    await openManagement(page)
     await page.locator('[data-manage-row="notes"]').click()
     await page.locator('[data-manage-activation] button').click()
     await page.waitForSelector('[data-manage-activation][data-activation="enabled"]', { timeout: 20_000 })
@@ -368,7 +309,7 @@ describe('browser smoke', () => {
     })
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 })
     await page.waitForLoadState('networkidle', { timeout: 60_000 }).catch(() => undefined)
-    await openApplications()
+    await openApplications(page)
     await page.waitForSelector('[data-app-dock-strip]', { timeout: 30_000 })
     await page.waitForTimeout(400)
     const seam = await page.evaluate(() => {
@@ -393,7 +334,7 @@ describe('browser smoke', () => {
   it('keeps a development Session across reload and opens it without area setup', async () => {
     await page.locator('[data-app-tab="notes"]').first().click()
     await page.waitForTimeout(400)
-    await dismissAppOnboarding()
+    await dismissAppOnboarding(page)
     await page.waitForSelector('[data-notes-page]', { timeout: 30_000 })
     await page.locator('[data-app-menu]').click()
     await page.waitForTimeout(300)
@@ -417,8 +358,8 @@ describe('browser smoke', () => {
     // is absent from the area Workspace's session list.
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 })
     await page.waitForLoadState('networkidle', { timeout: 60_000 }).catch(() => undefined)
-    await dismissOverlays()
-    await openApplications()
+    await dismissOverlays(page)
+    await openApplications(page)
     // The Session is still listed for this application after a reload: the
     // Workspace directory is the identity, not a browser-only mapping.
     await page.locator('[data-app-menu]').click()
@@ -434,11 +375,11 @@ describe('browser smoke', () => {
   it('captures the visible application page as a real browser image', async () => {
     const cancel = page.locator('[data-develop-cancel]')
     if (await cancel.count() > 0) await cancel.first().click()
-    await openApplications()
+    await openApplications(page)
     await page.waitForTimeout(600)
     await page.locator('[data-app-tab="notes"]').first().click()
     await page.waitForTimeout(400)
-    await dismissAppOnboarding()
+    await dismissAppOnboarding(page)
     await page.waitForSelector('[data-notes-page]', { timeout: 30_000 })
     // The production bundle embeds html-to-image; inject the same library build
     // to prove the real view host is capturable (WebP or its PNG fallback).
@@ -480,7 +421,7 @@ describe('browser smoke', () => {
     })
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 })
     await page.waitForLoadState('networkidle', { timeout: 60_000 }).catch(() => undefined)
-    await openApplications()
+    await openApplications(page)
     await page.waitForSelector('[data-app-dock-strip]', { timeout: 30_000 })
     await page.waitForTimeout(400)
     await page.setViewportSize({ width: 1000, height: 900 })

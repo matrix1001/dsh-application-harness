@@ -74,17 +74,6 @@ export function onboardingPending(app: AppInfo | undefined, state: ApplicationsS
 }
 
 /**
- * Whether any application-area conversation is waiting for a human answer.
- *
- * Session status is owned by the platform conversation UI; this projection is
- * the shell's fallback when the dock is closed and its tab badge is not on
- * screen. Normal Sessions outside the application area are intentionally not
- * included.
- * @param targets - the application-area conversation targets.
- * @param statuses - the Session-status snapshot keyed by Session id.
- * @returns true when one of those Sessions has a pending interaction.
- */
-/**
  * The first Session that needs an answer and is not the one already on screen.
  * The dock shows that Session's own card, so surfacing it again in the status
  * control would duplicate the question; every other pending Session (app-area
@@ -101,13 +90,6 @@ export function firstUnseenPendingSession(
 ): string | undefined {
   return targets.find(target => target.sessionId !== displayedId
     && statuses.get(target.sessionId)?.pendingInteraction !== undefined)?.sessionId
-}
-
-export function dockNeedsAnswer(
-  targets: readonly { readonly sessionId: string }[],
-  statuses: ReadonlyMap<string, { readonly pendingInteraction?: unknown }>,
-): boolean {
-  return targets.some(target => statuses.get(target.sessionId)?.pendingInteraction !== undefined)
 }
 
 /** The dock dot tone, in the order the platform's Session facts take precedence. */
@@ -545,4 +527,3 @@ function splitPeerNeed(need: string): [string, string] {
   const at = need.indexOf('#')
   return at < 0 ? [need, ''] : [need.slice(0, at), need.slice(at + 1)]
 }
-

@@ -355,7 +355,7 @@ describe('inbox model page helpers', () => {
 
 describe('inbox model entries', () => {
   it('adds, skips unchanged and updates changed feed entries', () => {
-    const existing = entry({ id: 'e_old', externalId: 'a', contentHash: 'old', readAt: 5, favorite: true })
+    const existing = entry({ id: 'e_old', externalId: 'a', contentHash: 'old', readAt: 5, favorite: true, fetchedAt: 1 })
     const first = upsertEntries([existing], source(), [
       { externalId: 'a', url: 'https://feed.test/a', title: 'Changed', summary: 'S', content: 'C', contentHash: 'new', publishedAt: 50 },
       { externalId: 'b', url: 'https://feed.test/b', title: '', summary: 'S2', content: 'C2', contentHash: 'h2' },
@@ -365,9 +365,9 @@ describe('inbox model entries', () => {
     expect(first.updated).toBe(1)
     expect(first.entries).toHaveLength(3)
     const updated = first.entries.find(candidate => candidate.id === 'e_old')!
-    expect(updated).toMatchObject({ title: 'Changed', readAt: 5, favorite: true, fetchedAt: 99, publishedAt: 50 })
+    expect(updated).toMatchObject({ title: 'Changed', readAt: 5, favorite: true, createdAt: 1, fetchedAt: 99, publishedAt: 50 })
     const appended = first.entries.find(candidate => candidate.externalId === 'b')!
-    expect(appended).toMatchObject({ sourceId: 's1', sourceKind: 'rss', title: 'https://feed.test/b', favorite: false })
+    expect(appended).toMatchObject({ sourceId: 's1', sourceKind: 'rss', title: 'https://feed.test/b', favorite: false, createdAt: 99 })
     expect(appended.publishedAt).toBeUndefined()
     const second = upsertEntries(first.entries, source(), [
       { externalId: 'a', url: '', title: 'Changed', summary: 'S', content: 'C', contentHash: 'new' },
@@ -566,6 +566,9 @@ describe('inbox model groups', () => {
     expect(groupEntries(entries, sources, { view: 'inbox' }, 0).groups[0]?.entries).toHaveLength(1)
     expect(groupEntries(entries, sources, { view: 'inbox' }, 99).groups[0]?.entries).toHaveLength(3)
     expect(groupEntries(entries, sources, { view: 'inbox' }, Number.NaN).groups[0]?.entries).toHaveLength(3)
+    const limited = groupEntries(entries, sources, { view: 'inbox', maxGroups: 1 })
+    expect(limited.groups).toHaveLength(1)
+    expect(limited.totalGroups).toBeGreaterThan(1)
     expect(groupEntries([], sources, { view: 'inbox' })).toMatchObject({ groups: [], total: 0, totalGroups: 0, filteredUnread: 0 })
   })
 })

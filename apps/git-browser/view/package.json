@@ -1,6 +1,6 @@
 {
   "name": "@matrix1001/dsh-application-harness-git-browser-view",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Git 浏览页面：仓库头、工作区分组、文件级 unified diff、提交历史与最近仓库",
   "engines": {
     "dsh": "0.2.3-alpha.3"

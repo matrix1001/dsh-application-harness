@@ -109,6 +109,44 @@ function props(call: ApplicationViewProps['call'], overrides: Partial<Applicatio
   }
 }
 
+function uiStore(initial: Record<string, unknown> = {}): NonNullable<ApplicationViewProps['ui']> {
+  let snapshot = initial
+  const listeners = new Set<() => void>()
+  return {
+    getSnapshot: () => snapshot as never,
+    set: (patch) => {
+      const next: Record<string, unknown> = { ...snapshot }
+      for (const [key, value] of Object.entries(patch)) {
+        if (value === undefined) delete next[key]
+        else next[key] = value
+      }
+      snapshot = next
+      for (const listener of listeners) listener()
+    },
+    subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
+  }
+}
+
+function stubScrollMetrics(scrollHeight = 1000, clientHeight = 200): () => void {
+  const proto = HTMLElement.prototype as unknown as { scrollHeight?: unknown; clientHeight?: unknown }
+  Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => scrollHeight })
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => clientHeight })
+  return () => {
+    delete proto.scrollHeight
+    delete proto.clientHeight
+  }
+}
+
+function stubWidthMetrics(scrollWidth = 1000, clientWidth = 200): () => void {
+  const proto = HTMLElement.prototype as unknown as { scrollWidth?: unknown; clientWidth?: unknown }
+  Object.defineProperty(HTMLElement.prototype, 'scrollWidth', { configurable: true, get: () => scrollWidth })
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => clientWidth })
+  return () => {
+    delete proto.scrollWidth
+    delete proto.clientWidth
+  }
+}
+
 function renderView(overrides: Partial<ApplicationViewProps> = {}) {
   const call = overrides.call ?? makeCall()
   const pageContext = overrides.pageContext ?? { report: vi.fn(() => () => undefined) }
@@ -319,7 +357,7 @@ describe('TodoView today', () => {
 
 describe('TodoView tasks page', () => {
   it('switches tabs and renders board and list, opening cards from both layouts', async () => {
-    const nav = { open: vi.fn(), back: vi.fn(), canBack: vi.fn(() => false) }
+    const nav = { open: vi.fn(), back: vi.fn(), canBack: vi.fn(() => false), consumeRoute: vi.fn() }
     const { call } = renderView({ navigation: nav })
     await waitForToday()
     fireEvent.click(el('[data-todo-tab="tasks"]'))
@@ -505,7 +543,7 @@ describe('TodoView refresh failure', () => {
 
 describe('TodoView detail', () => {
   it('links notes, edits every field, reports dirty context, saves and clears the guard', async () => {
-    const nav = { open: vi.fn(), back: vi.fn(), canBack: vi.fn(() => false) }
+    const nav = { open: vi.fn(), back: vi.fn(), canBack: vi.fn(() => false), consumeRoute: vi.fn() }
     let guard: (() => boolean | Promise<boolean>) | undefined
     const call = makeCall()
     const report = vi.fn(() => () => undefined)
@@ -656,9 +694,11 @@ describe('TodoView detail', () => {
 
     cleanup()
     const route = { appId: 'todo', record: { appId: 'todo', kind: 'task', id: 't2' }, nonce: '1' }
-    renderView({ route })
+    const navigation = { open: vi.fn(), back: vi.fn(), canBack: () => false, consumeRoute: vi.fn() }
+    renderView({ route, navigation })
     await waitForDetail()
     expect(screen.getByDisplayValue('Today task')).toBeTruthy()
+    expect(navigation.consumeRoute).toHaveBeenCalledTimes(1)
   })
 
   it('keeps save, validation and delete failures inside the open drawer', async () => {
@@ -750,6 +790,64 @@ describe('TodoView detail', () => {
   })
 })
 
+describe('TodoView state across a remount', () => {
+  it('restores the today scroll position', async () => {
+    const restore = stubScrollMetrics()
+    try {
+      const ui = uiStore()
+      const first = renderView({ ui })
+      await waitForToday()
+      const scroller = el('[data-today-view]')
+      act(() => {
+        scroller.scrollTop = 300
+        scroller.dispatchEvent(new Event('scroll'))
+      })
+      first.view.unmount()
+
+      renderView({ ui })
+      await waitForToday()
+      expect(el('[data-today-view]').scrollTop).toBe(300)
+    } finally {
+      restore()
+    }
+  })
+
+  it('restores an open dirty detail drawer', async () => {
+    const ui = uiStore()
+    const first = renderView({ ui })
+    await waitForToday()
+    openTodayTask('t1')
+    await waitForDetail()
+    fireEvent.change(input('[data-todo-title]'), { target: { value: 'Changed before leaving' } })
+    first.view.unmount()
+
+    renderView({ ui })
+    await waitForDetail()
+    expect(input('[data-todo-title]').value).toBe('Changed before leaving')
+  })
+
+  it('restores the board horizontal scroll position', async () => {
+    const restore = stubWidthMetrics()
+    try {
+      const ui = uiStore({ page: 'tasks', layout: 'board', layoutExplicit: true })
+      const first = renderView({ ui })
+      await waitFor(() => { expect(maybe('[data-todo-board]')).not.toBeNull() })
+      const board = el('[data-todo-board]')
+      act(() => {
+        board.scrollLeft = 220
+        board.dispatchEvent(new Event('scroll'))
+      })
+      first.view.unmount()
+
+      renderView({ ui })
+      await waitFor(() => { expect(maybe('[data-todo-board]')).not.toBeNull() })
+      expect(el('[data-todo-board]').scrollLeft).toBe(220)
+    } finally {
+      restore()
+    }
+  })
+})
+
 describe('TodoView delete and undo', () => {
   it('soft-deletes and restores a task, including the short undo window', async () => {
     const timeout = vi.spyOn(window, 'setTimeout')
@@ -805,12 +903,14 @@ describe('TodoView narrow layout', () => {
   it('mirrors the page content width, makes the detail full-screen, and disconnects', async () => {
     class FakeResizeObserver {
       static latest: FakeResizeObserver | undefined
+      static all: FakeResizeObserver[] = []
       readonly observed: Element[] = []
       disconnected = false
       private readonly callback: (entries: readonly { readonly contentRect: { readonly width: number } }[]) => void
       constructor(callback: FakeResizeObserver['callback']) {
         this.callback = callback
         FakeResizeObserver.latest = this
+        FakeResizeObserver.all.push(this)
       }
       observe(target: Element): void { this.observed.push(target) }
       unobserve(): void {}
@@ -821,25 +921,27 @@ describe('TodoView narrow layout', () => {
     const { view } = renderView()
     await waitForToday()
     const page = el('[data-todo-page]')
+    const narrow = (): FakeResizeObserver | undefined => FakeResizeObserver.all.find(observer => observer.observed.includes(page))
     expect(page.getAttribute('data-narrow')).toBe('false')
-    expect(FakeResizeObserver.latest?.observed).toContain(page)
-    FakeResizeObserver.latest?.measure(700)
+    expect(narrow()?.observed).toContain(page)
+    narrow()?.measure(700)
     await waitFor(() => { expect(el('[data-todo-page]').getAttribute('data-narrow')).toBe('true') })
 
     openTodayTask('t1')
     await waitForDetail()
     expect(el('[data-todo-detail]').getAttribute('data-todo-detail-full')).toBe('true')
     view.unmount()
-    expect(FakeResizeObserver.latest?.disconnected).toBe(true)
+    expect(narrow()?.disconnected).toBe(true)
   })
 
   it('opens the list on a narrow area but keeps an explicit board choice', async () => {
     class FakeResizeObserver {
       static latest: FakeResizeObserver | undefined
+      static all: FakeResizeObserver[] = []
       readonly observed: Element[] = []
       disconnected = false
       private readonly callback: (entries: readonly { readonly contentRect: { readonly width: number } }[]) => void
-      constructor(callback: FakeResizeObserver['callback']) { this.callback = callback; FakeResizeObserver.latest = this }
+      constructor(callback: FakeResizeObserver['callback']) { this.callback = callback; FakeResizeObserver.latest = this; FakeResizeObserver.all.push(this) }
       observe(target: Element): void { this.observed.push(target) }
       unobserve(): void {}
       disconnect(): void { this.disconnected = true }
@@ -848,7 +950,9 @@ describe('TodoView narrow layout', () => {
     vi.stubGlobal('ResizeObserver', FakeResizeObserver)
     renderView()
     await waitForToday()
-    FakeResizeObserver.latest?.measure(700)
+    const page = el('[data-todo-page]')
+    const narrow = (): FakeResizeObserver | undefined => FakeResizeObserver.all.find(observer => observer.observed.includes(page))
+    narrow()?.measure(700)
     await waitFor(() => { expect(el('[data-todo-page]').getAttribute('data-narrow')).toBe('true') })
     fireEvent.click(el('[data-todo-tab="tasks"]'))
     await waitFor(() => { expect(el('[data-todo-toolbar]')).toBeTruthy() })
@@ -857,7 +961,7 @@ describe('TodoView narrow layout', () => {
     await waitFor(() => { expect(el('[data-todo-layout="board"]').getAttribute('aria-pressed')).toBe('true') })
     expect(el('[data-todo-board]')).toBeTruthy()
     // A later narrow measurement must not undo the explicit board choice.
-    FakeResizeObserver.latest?.measure(700)
+    narrow()?.measure(700)
     await waitFor(() => { expect(el('[data-todo-layout="board"]').getAttribute('aria-pressed')).toBe('true') })
   })
 

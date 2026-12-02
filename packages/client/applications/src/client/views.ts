@@ -89,15 +89,19 @@ export function createApplicationViews(): ApplicationViews {
         // The fields die with the registration: a page that registers again
         // starts clean, and nothing an old mount writes can reach the new one.
         stores.delete(appId)
+        for (const key of [...stores.keys()]) {
+          if (key.startsWith(`${appId}\u0000`)) stores.delete(key)
+        }
         publish()
       }
     },
     views: () => snapshot,
-    state(appId) {
-      const existing = stores.get(appId)
+    state(appId, workspaceId) {
+      const key = workspaceId === undefined ? appId : `${appId}\u0000${workspaceId}`
+      const existing = stores.get(key)
       if (existing !== undefined) return existing
       const created = createUiStore()
-      stores.set(appId, created)
+      stores.set(key, created)
       return created
     },
     getSnapshot: () => snapshot,

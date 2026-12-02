@@ -6,7 +6,7 @@ Use narrow, repeated searches; do not start with whole-tree dumps.
 
 ```sh
 grep -RIn --include=*.ts --include=*.tsx -E "legacy|fallback|compat|optional on purpose|older|predates|migration" packages apps
-grep -RIn --include=*.ts --include=*.tsx "as never|as unknown as" packages apps
+grep -RInE --include=*.ts --include=*.tsx "as never|as unknown as" packages apps
 grep -RIn --include=*.ts --include=*.tsx -E "TODO|FIXME|HACK" packages apps scripts
 ```
 
@@ -53,7 +53,7 @@ Logical deletion is not physical erasure: SQLite WAL, `-shm`, and the backup may
 A package can look unused and still be needed by the platform test fixture/types. Remove one at a time and run:
 
 ```sh
-pnpm install
+node scripts/deps.mjs
 pnpm run typecheck
 ```
 

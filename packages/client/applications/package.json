@@ -1,7 +1,7 @@
 {
   "name": "@matrix1001/dsh-application-harness-client-applications",
   "description": "The browser's application shell: the applications panel (list, switching, calls with cancellation, progress, history, grants, out-of-session confirmation) and the `applicationViews` registry a client package renders its own application page through",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "engines": {
     "dsh": "0.2.3-alpha.3"
   },

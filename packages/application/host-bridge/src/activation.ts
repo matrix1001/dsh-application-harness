@@ -8,7 +8,7 @@
 import { readVersionedJson, writeVersionedJson } from './platform-files.ts'
 
 /** The schema version of the stored activation table. */
-export const ACTIVATION_TABLE_VERSION = 1
+const ACTIVATION_TABLE_VERSION = 1
 
 /** File-backed disabled-application set. */
 export class ActivationFileStore {

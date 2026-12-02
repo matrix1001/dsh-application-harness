@@ -111,6 +111,18 @@
   --app-page-block: 16px;
   --app-page-bottom: 24px;
 
+  /* ── content widths ───────────────────────────────────────────────────────
+     The page's width posture, chosen by what the content is for rather than by
+     each application's taste: a workbench spans the surface, a prose column
+     stays narrow and centered, a normal list/form column is a little wider, a
+     detail/diff pane is wider still, and a board gets the last step. Pages use
+     these variables instead of writing their own max-width. */
+  --app-content-width-full: 100%;
+  --app-content-width-reading: 860px;
+  --app-content-width-standard: 942px;
+  --app-content-width-centered: 1040px;
+  --app-content-width-wide: 1248px;
+
   /* ── the shell's two rows ────────────────────────────────────────────────
      Fixed heights: an application page never adds a row above its content and
      never changes these, so the first-screen budget stays predictable. */

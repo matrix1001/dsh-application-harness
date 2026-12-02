@@ -33,6 +33,8 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const STRICT = process.argv.includes('--strict')
 const TOKENS = resolve(ROOT, 'packages/client/applications/src/client/tokens.module.css')
 const BREAKPOINTS = new Set(['720', '1040'])
+/** The class families whose width is the page's content measure, not a control or panel geometry. */
+const CONTENT_WIDTH_CLASS = /\.(content|readerBody|doc|diff|commitDetail|inner|innerWide|networkPage|source|detailPane)\b/u
 
 /** Every source CSS module (never a dependency's copy). */
 export function clientStylesheets() {
@@ -69,6 +71,22 @@ export function checkStylesheet(text) {
       warn.push(`${at}: breakpoint ${media[2]}px — only 720 / 1040 survive`)
     }
   })
+  // A content measure is a block-level rule, not a single line: `width` may sit
+  // several lines below the selector. Scan blocks so a literal on a content
+  // class cannot bypass the gate.
+  // Comments cannot be part of a selector: a rule's leading comment used to
+  // make the block regex match from the top of the file. Preserve line breaks
+  // (and an explicit exemption marker) so reported lines stay honest.
+  const cleaned = text.replace(/\/\*[\s\S]*?\*\//gu, (comment) => `${comment.includes('scale-exempt') ? ' scale-exempt ' : ''}${comment.replace(/[^\n]/gu, '')}`)
+  const block = /([^{}]+)\{([^{}]*)\}/gu
+  for (const match of cleaned.matchAll(block)) {
+    const selector = match[1] ?? ''
+    const body = match[2] ?? ''
+    if (!CONTENT_WIDTH_CLASS.test(selector) || body.includes('scale-exempt')) continue
+    if (!/(?:max-)?width:\s*[0-9]+px/u.test(body)) continue
+    const at = cleaned.slice(0, match.index).split('\n').length
+    fail.push(`${at}: literal content width — use var(--app-content-width-*)`)
+  }
   return { fail, warn }
 }
 

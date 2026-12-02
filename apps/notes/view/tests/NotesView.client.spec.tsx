@@ -70,6 +70,34 @@ function makeProps(call: Call, overrides: Partial<ApplicationViewProps> = {}): A
   }
 }
 
+function uiStore(initial: Record<string, unknown> = {}): NonNullable<ApplicationViewProps['ui']> {
+  let snapshot = initial
+  const listeners = new Set<() => void>()
+  return {
+    getSnapshot: () => snapshot as never,
+    set: (patch) => {
+      const next: Record<string, unknown> = { ...snapshot }
+      for (const [key, value] of Object.entries(patch)) {
+        if (value === undefined) delete next[key]
+        else next[key] = value
+      }
+      snapshot = next
+      for (const listener of listeners) listener()
+    },
+    subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
+  }
+}
+
+function stubScrollMetrics(scrollHeight = 1000, clientHeight = 200): () => void {
+  const proto = HTMLElement.prototype as unknown as { scrollHeight?: unknown; clientHeight?: unknown }
+  Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => scrollHeight })
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => clientHeight })
+  return () => {
+    delete proto.scrollHeight
+    delete proto.clientHeight
+  }
+}
+
 function titleOf(body: string): string {
   return body.split('\n').find(line => line.trim() !== '')?.trim() ?? '无标题'
 }
@@ -455,15 +483,17 @@ describe('NotesView', () => {
 
   it('opens a routed note and reports a failed get without stale content', async () => {
     const backend = makeBackend([baseNote])
+    const navigation = { open: vi.fn(), back: vi.fn(), canBack: () => false, consumeRoute: vi.fn() }
     const routed = render(
       <NotesView
-        {...makeProps(backend.call, { route: { appId: 'notes', record: { appId: 'notes', kind: 'note', id: 'n1' }, nonce: '1' } })}
+        {...makeProps(backend.call, { route: { appId: 'notes', record: { appId: 'notes', kind: 'note', id: 'n1' }, nonce: '1' }, navigation })}
         t={t}
       />,
     )
     await waitFor(() => { expect(backend.call).toHaveBeenCalledWith('get', { id: 'n1' }) })
     expect(routed.container.querySelector('[data-notes-mobile-pane]')?.getAttribute('data-notes-mobile-pane')).toBe('detail')
     await waitFor(() => { expect(routed.container.querySelector('[data-notes-preview] h1')?.textContent).toBe('Hello') })
+    expect(navigation.consumeRoute).toHaveBeenCalledTimes(1)
     routed.unmount()
 
     const failing = vi.fn(async (op: string) => {
@@ -633,8 +663,44 @@ describe('NotesView', () => {
     expect((container.querySelector('[data-notes-source]') as HTMLTextAreaElement).value).toBe('# Hello\n\ndraft')
     expect(container.querySelector('[data-notes-save-state]')?.getAttribute('data-notes-save-state')).toBe('conflict')
     fireEvent.click(button(container, '[data-notes-reload]'))
-    await waitFor(() => { expect(container.querySelector('[data-notes-preview]')?.textContent).toContain('external') })
+    // The source/preview mode is part of the page state now; reloading a stale
+    // draft must not force the reader back to preview.
+    await waitFor(() => { expect((container.querySelector('[data-notes-source]') as HTMLTextAreaElement).value).toContain('external') })
     expect(container.querySelector('[data-notes-conflict]')).toBeNull()
+  })
+
+  it('restores the document scroll position after the page remounts', async () => {
+    const restore = stubScrollMetrics()
+    try {
+      const backend = makeBackend([baseNote])
+      const ui = uiStore()
+      const first = render(<NotesView {...makeProps(backend.call, { ui })} t={t} />)
+      await waitFor(() => { expect(first.container.querySelector('[data-notes-preview]')).toBeTruthy() })
+      const docScroll = first.container.querySelector('[data-notes-preview]')?.parentElement as HTMLElement
+      act(() => {
+        docScroll.scrollTop = 240
+        docScroll.dispatchEvent(new Event('scroll'))
+      })
+      first.unmount()
+
+      const second = render(<NotesView {...makeProps(backend.call, { ui })} t={t} />)
+      await waitFor(() => { expect(second.container.querySelector('[data-notes-preview]')).toBeTruthy() })
+      expect((second.container.querySelector('[data-notes-preview]')?.parentElement as HTMLElement).scrollTop).toBe(240)
+    } finally {
+      restore()
+    }
+  })
+
+  it('flushes an unsaved draft when the page unmounts', async () => {
+    const backend = makeBackend([baseNote])
+    const view = render(<NotesView {...makeProps(backend.call)} t={t} />)
+    await waitFor(() => { expect(view.container.querySelector('[data-notes-preview]')).toBeTruthy() })
+    fireEvent.click(button(view.container, '[data-notes-toggle-mode]'))
+    fireEvent.change(view.container.querySelector('[data-notes-source]') as HTMLTextAreaElement, { target: { value: '# Hello\n\nflushed' } })
+    view.unmount()
+    await waitFor(() => {
+      expect(backend.call).toHaveBeenCalledWith('update', expect.objectContaining({ id: 'n1', body: '# Hello\n\nflushed' }))
+    })
   })
 
   it('deletes with confirmation and restores from the trash', async () => {
@@ -801,6 +867,11 @@ describe('NotesView', () => {
     const { container } = render(<NotesView {...makeProps(backend.call)} t={t} />)
     await waitFor(() => { expect(container.querySelector('[data-notes-tags]')).toBeTruthy() })
     const tags = container.querySelector('[data-notes-tags]') as HTMLInputElement
+    // The editor resets per-note state in a passive effect keyed on the open
+    // note's id. The first draft render queues that effect; the input is in the
+    // DOM before it runs, so a focus that lands first would have its raw-text
+    // editing mode overwritten by the reset. Let the effect settle first.
+    await act(async () => {})
     fireEvent.focus(tags)
     fireEvent.change(tags, { target: { value: 'a,' } })
     expect(tags.value).toBe('a,')

@@ -141,12 +141,6 @@ export interface Config {
   /** Where the durable task projection lives. Absent = `application-harness/tasks.jsonl`. */
   tasksPath?: string
   /**
-   * Where the application conversation's Session identity lives. Absent =
-   * `application-harness/app-conversation.json`. The host marks this Session at boot and
-   * after every explicit registration, so the full application tool surface is
-   * independent of which browser entry opened the conversation.
-   */
-  /**
    * Where the durable delegation records live. Absent = the harness home's
    * `application-harness/delegations.json` (the same convention as the other
    * host records). The file holds every application's delegations, so the host
@@ -195,11 +189,6 @@ function assertBoundedJson(value: unknown): void {
   }
 }
 
-/**
- * The host application surface. One instance per host; it mounts only with an
- * application runtime (`ctx.applications`), and unmounting it stops every
- * application and closes every watch stream.
- */
 /**
  * Keep only the fields a partial share named. The page controller is asked to
  * filter too; this second fence is the host's, because the page's values are
@@ -711,14 +700,6 @@ export class ApplicationBridge extends TypertRemoteService {
     }).sort((a, b) => b.modifiedAt - a.modifiedAt)
   }
 
-  /**
-   * Delete the oldest pre-import snapshots beyond the newest `keep`. This is the
-   * explicit maintenance action behind the data page's second-confirm button;
-   * one unreadable/deletable file is reported and skipped, never silently
-   * counted as removed.
-   * @param keep - how many newest whole-database snapshots to keep.
-   * @returns how many files were actually removed.
-   */
   /** Keep a small automatic rollback window after a successful import/restore. */
   private async pruneBackupsAfterCommit(): Promise<void> {
     try {
@@ -729,6 +710,14 @@ export class ApplicationBridge extends TypertRemoteService {
     }
   }
 
+  /**
+   * Delete the oldest pre-import snapshots beyond the newest `keep`. This is the
+   * explicit maintenance action behind the data page's second-confirm button;
+   * one unreadable/deletable file is reported and skipped, never silently
+   * counted as removed.
+   * @param keep - how many newest whole-database snapshots to keep.
+   * @returns how many files were actually removed.
+   */
   @Remote
   async dataPruneBackups(keep: number): Promise<AppDataPruneResult> {
     if (!Number.isInteger(keep) || keep < 1) throw new Error('the backup retention count must be a positive integer')
@@ -1399,15 +1388,6 @@ export class ApplicationBridge extends TypertRemoteService {
   }
 
   /**
-   * Cancel one delegation by id on the human's request. Pending and live
-   * delegations end as `cancelled`; an already-ended record is returned
-   * unchanged (the final state is what the caller observes). This ends the
-   * platform record honestly — it does not rewrite the Session's transcript or
-   * pretend to roll back effects the Session already produced.
-   * @param id - the delegation to end.
-   * @returns the ended (or already ended) record.
-   */
-  /**
    * Read the applications the Session's current turn may use. The browser
    * shows this list so the human can see and revoke the temporary scope.
    * @param sessionId - the ordinary conversation Session.
@@ -1437,6 +1417,15 @@ export class ApplicationBridge extends TypertRemoteService {
     return true
   }
 
+  /**
+   * Cancel one delegation by id on the human's request. Pending and live
+   * delegations end as `cancelled`; an already-ended record is returned
+   * unchanged (the final state is what the caller observes). This ends the
+   * platform record honestly — it does not rewrite the Session's transcript or
+   * pretend to roll back effects the Session already produced.
+   * @param id - the delegation to end.
+   * @returns the ended (or already ended) record.
+   */
   @Remote
   async cancelDelegation(id: string, appId?: string): Promise<DelegationInfo> {
     await this.ownedDelegation(id, appId)
@@ -1460,15 +1449,6 @@ export class ApplicationBridge extends TypertRemoteService {
     return this.rows()
   }
 
-  /**
-   * Set the application page the human is looking at for one application-area
-   * Session. The page is a pointer, not content: the context reader resolves it
-   * through the application's own read operation at send time, and the browser
-   * shows the same chip. Passing null clears it when the human leaves the area.
-   * @param sessionId - the application-area Session.
-   * @param context - the current page pointer, or null to clear it.
-   * @returns whether the context reader is mounted and accepted the value.
-   */
   /**
    * The effective application-area settings: the conversation directory (the
    * configured one, or the derived default) and the screenshot switch.
@@ -1575,6 +1555,16 @@ export class ApplicationBridge extends TypertRemoteService {
     return realpathSync(target)
   }
 
+  /**
+   * Set the application page the human is looking at for one application-area
+   * Session. The page is a pointer, not content: the context reader resolves it
+   * through the application's own read operation at send time, and the browser
+   * shows the same chip. Passing null clears it when the human leaves the area.
+   * @param sessionId - the application-area Session.
+   * @param context - the current page pointer, or null to clear it.
+   * @returns the page id the pointer now uses, or null when the pointer was
+   *   refused (no context reader, a non-page Session, or a malformed value).
+   */
   @Remote
   async setAppConversationContext(sessionId: string, context: JsonValue | null): Promise<string | null> {
     const service = this.ctx.get('appConversationContext') as {
@@ -1750,6 +1740,36 @@ export class ApplicationBridge extends TypertRemoteService {
       return
     }
     this.sendToPeer(peer, { kind: 'page-command', command })
+  }
+
+  /**
+   * Dispatch one page command and wait for the owner client's answer. A client
+   * that never answers must not hang the call: the timeout ends it with
+   * `accepted: false`, the same refusal a page that is gone produces.
+   * @param sessionId - the owner Session.
+   * @param pageId - the page this command targets (the command table's key).
+   * @param build - builds the command body once its id is minted.
+   * @returns the owner client's answer, or the timeout's refusal.
+   */
+  private async sendPageCommand(
+    sessionId: string,
+    pageId: string,
+    build: (commandId: string) => PageCommand,
+  ): Promise<{ accepted: boolean; error?: string; result?: JsonValue }> {
+    const commandId = `page-command-${String(++this.serial)}`
+    return await new Promise<{ accepted: boolean; error?: string; result?: JsonValue }>((resolve) => {
+      const timer = setTimeout(() => {
+        this.pageCommands.delete(commandId)
+        resolve({ accepted: false, error: 'the owner client did not answer in time' })
+      }, PAGE_COMMAND_TIMEOUT_MS)
+      this.pageCommands.set(commandId, {
+        pageId,
+        peer: this.commandPeer(sessionId),
+        resolve: (accepted, error, result) => { resolve({ accepted, ...(error === undefined ? {} : { error }), ...(result === undefined ? {} : { result }) }) },
+        timer,
+      })
+      this.dispatchPageCommand(sessionId, build(commandId))
+    })
   }
 
   /** Application tools subject to the directory fence. */
@@ -2074,15 +2094,15 @@ export class ApplicationBridge extends TypertRemoteService {
     if (share.fields !== undefined && input.fields!.some(field => !share.fields!.includes(field))) {
       return reject('platform.draft-scope', 'one or more requested fields are outside the shared scope')
     }
-    const commandId = `page-command-${String(++this.serial)}`
     const page = (this.ctx.get('appConversationContext') as { get?: (id: string) => { appId: string } | undefined } | undefined)?.get?.(sessionId)
     const fields = input.fields ?? share.fields
-    const command = { commandId, sessionId, action: 'draft-read' as const, appId: page?.appId as string, input: { draftId: input.draftId, ...(fields === undefined ? {} : { fields: [...fields] }) } }
-    const answer = await new Promise<{ accepted: boolean; error?: string; result?: JsonValue }>((resolve) => {
-      const timer = setTimeout(() => { this.pageCommands.delete(commandId); resolve({ accepted: false, error: 'the owner client did not answer in time' }) }, PAGE_COMMAND_TIMEOUT_MS)
-      this.pageCommands.set(commandId, { pageId: input.pageId, peer: this.commandPeer(sessionId), resolve: (accepted, error, result) => { resolve({ accepted, ...(error === undefined ? {} : { error }), ...(result === undefined ? {} : { result }) }) }, timer })
-      this.dispatchPageCommand(sessionId, command)
-    })
+    const answer = await this.sendPageCommand(sessionId, input.pageId, commandId => ({
+      commandId,
+      sessionId,
+      action: 'draft-read',
+      appId: page?.appId as string,
+      input: { draftId: input.draftId, ...(fields === undefined ? {} : { fields: [...fields] }) },
+    }))
     if (!answer.accepted || answer.result === undefined) return reject('platform.page-unavailable', answer.error ?? 'the page refused the draft read')
     const value = answer.result
     if (typeof value !== 'object' || value === null || Array.isArray(value)) return reject('platform.draft-invalid', 'the draft result must be an object')
@@ -2113,13 +2133,13 @@ export class ApplicationBridge extends TypertRemoteService {
       return reject('platform.draft-scope', 'one or more updated fields are outside the shared scope')
     }
     const page = (this.ctx.get('appConversationContext') as { get?: (id: string) => { appId: string } | undefined } | undefined)?.get?.(sessionId)
-    const commandId = `page-command-${String(++this.serial)}`
-    const command = { commandId, sessionId, action: 'draft-update' as const, appId: page?.appId as string, input: { draftId: input.draftId, revision: input.revision, values: input.values } }
-    const answer = await new Promise<{ accepted: boolean; error?: string; result?: JsonValue }>((resolve) => {
-      const timer = setTimeout(() => { this.pageCommands.delete(commandId); resolve({ accepted: false, error: 'the owner client did not answer in time' }) }, PAGE_COMMAND_TIMEOUT_MS)
-      this.pageCommands.set(commandId, { pageId: input.pageId, peer: this.commandPeer(sessionId), resolve: (accepted, error, result) => { resolve({ accepted, ...(error === undefined ? {} : { error }), ...(result === undefined ? {} : { result }) }) }, timer })
-      this.dispatchPageCommand(sessionId, command)
-    })
+    const answer = await this.sendPageCommand(sessionId, input.pageId, commandId => ({
+      commandId,
+      sessionId,
+      action: 'draft-update',
+      appId: page?.appId as string,
+      input: { draftId: input.draftId, revision: input.revision, values: input.values },
+    }))
     if (!answer.accepted || answer.result === undefined) return reject('platform.page-unavailable', answer.error ?? 'the page refused the draft update')
     const value = answer.result
     if (typeof value !== 'object' || value === null || Array.isArray(value)) return reject('platform.draft-invalid', 'the draft result must be an object')
@@ -2227,15 +2247,6 @@ export class ApplicationBridge extends TypertRemoteService {
   }
 
   /**
-   * Ask the owner client to open a page within its current application. The
-   * command is delivered on the watch stream; a client that does not own the
-   * Session ignores it, and an unanswered command fails closed.
-   * @param sessionId - the owner Session.
-   * @param input - optional view and record.
-   * @returns the command's outcome.
-   */
-  /** The application a development Session is bound to, when it is one. */
-  /**
    * The system-prompt block a development Session starts from: the bound
    * application and the boundary it works under, so the model does not have to
    * infer either from a tool error. Empty for every other Session.
@@ -2264,6 +2275,7 @@ export class ApplicationBridge extends TypertRemoteService {
     ].join('\n')
   }
 
+  /** The application a development Session is bound to, when it is one. */
   private developmentAppOf(sessionId: string): string | undefined {
     const identity = this.classifyIfKnown(sessionId)
     if (identity !== undefined) return identity.kind === 'development' ? identity.appId : undefined
@@ -2271,6 +2283,14 @@ export class ApplicationBridge extends TypertRemoteService {
     return undefined
   }
 
+  /**
+   * Ask the owner client to open a page within its current application. The
+   * command is delivered on the watch stream; a client that does not own the
+   * Session ignores it, and an unanswered command fails closed.
+   * @param sessionId - the owner Session.
+   * @param input - optional view and record.
+   * @returns the command's outcome.
+   */
   private async openPage(sessionId: string, input: { readonly view?: string; readonly record?: { readonly kind: string; readonly id: string } }): Promise<CallOutcome> {
     const callId = `page-${String(++this.serial)}`
     const reject = (message: string, code = 'platform.page-unavailable'): CallOutcome => ({
@@ -2299,24 +2319,14 @@ export class ApplicationBridge extends TypertRemoteService {
       if (typeof kind !== 'string' || kind === '' || typeof id !== 'string' || id === '') return reject('the page record must be { kind, id }')
       record = { kind, id }
     }
-    const commandId = `page-command-${String(++this.serial)}`
-    const command = {
+    const answer = await this.sendPageCommand(sessionId, page.pageId!, commandId => ({
       commandId,
       sessionId,
-      action: 'open' as const,
+      action: 'open',
       appId: page.appId,
       ...(view === undefined ? {} : { view }),
       ...(record === undefined ? {} : { record }),
-    }
-    const answer = await new Promise<{ accepted: boolean; error?: string }>((resolve) => {
-      const timer = setTimeout(() => {
-        /* v8 ignore next 2 -- the timeout race is covered by the page-command tests */
-        this.pageCommands.delete(commandId)
-        resolve({ accepted: false, error: 'the owner client did not answer in time' })
-      }, PAGE_COMMAND_TIMEOUT_MS)
-      this.pageCommands.set(commandId, { pageId: page.pageId!, peer: this.commandPeer(sessionId), resolve: (accepted, error) => { resolve({ accepted, ...(error === undefined ? {} : { error }) }) }, timer })
-      this.dispatchPageCommand(sessionId, command)
-    })
+    }))
     if (!answer.accepted) return reject(answer.error ?? 'the owner client refused the page command')
     return { callId, status: 'success', result: { accepted: true } }
   }
@@ -2341,21 +2351,12 @@ export class ApplicationBridge extends TypertRemoteService {
     if (developmentApp !== undefined && page.appId !== developmentApp) {
       return reject('platform.page-unavailable', 'this development conversation is bound to another application')
     }
-    const commandId = `page-command-${String(++this.serial)}`
-    const answer = await new Promise<{ accepted: boolean; error?: string; result?: JsonValue }>((resolve) => {
-      /* v8 ignore next 4 -- the timeout race is covered by the page-command suite */
-      const timer = setTimeout(() => {
-        this.pageCommands.delete(commandId)
-        resolve({ accepted: false, error: 'the owner client did not answer in time' })
-      }, PAGE_COMMAND_TIMEOUT_MS)
-      this.pageCommands.set(commandId, {
-        pageId: page.pageId!,
-        peer: this.commandPeer(sessionId),
-        resolve: (accepted, error, result) => { resolve({ accepted, ...(error === undefined ? {} : { error }), ...(result === undefined ? {} : { result }) }) },
-        timer,
-      })
-      this.dispatchPageCommand(sessionId, { commandId, sessionId, action: 'screenshot', appId: page.appId })
-    })
+    const answer = await this.sendPageCommand(sessionId, page.pageId!, commandId => ({
+      commandId,
+      sessionId,
+      action: 'screenshot',
+      appId: page.appId,
+    }))
     if (!answer.accepted) return reject('platform.screenshot-unavailable', answer.error ?? 'the owner client could not capture the page')
     const payload = answer.result
     if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return reject('platform.screenshot-unavailable', 'the owner client returned no image')
@@ -2448,16 +2449,7 @@ export class ApplicationBridge extends TypertRemoteService {
       }
       command = { commandId: '', sessionId, action: 'select', appId: page.appId, input: { selection: refs } }
     }
-    const commandId = `page-command-${String(++this.serial)}`
-    const sent = { ...command, commandId }
-    const answer = await new Promise<{ accepted: boolean; error?: string }>((resolve) => {
-      const timer = setTimeout(() => {
-        this.pageCommands.delete(commandId)
-        resolve({ accepted: false, error: 'the owner client did not answer in time' })
-      }, PAGE_COMMAND_TIMEOUT_MS)
-      this.pageCommands.set(commandId, { pageId: page.pageId!, peer: this.commandPeer(sessionId), resolve: (accepted, error) => { resolve({ accepted, ...(error === undefined ? {} : { error }) }) }, timer })
-      this.dispatchPageCommand(sessionId, sent)
-    })
+    const answer = await this.sendPageCommand(sessionId, page.pageId!, commandId => ({ ...command, commandId }))
     if (!answer.accepted) return reject(input.action === 'navigate' ? 'platform.page-unavailable' : 'platform.action-not-allowed', answer.error ?? 'the owner client refused the page action')
     return { callId, status: 'success', result: { accepted: true } }
   }
@@ -2657,8 +2649,7 @@ export class ApplicationBridge extends TypertRemoteService {
       const zhScope = development
         ? `开发会话 · 日常实例 — ${zh}`
         : zh
-      /* v8 ignore next -- the runtime always supplies a preview */
-      const preview = request.preview === undefined ? '' : `\n${request.preview.args}`
+      const preview = `\n${request.preview.args}`
       const dataTargetEn = development ? `\nData target: ${dataRoot}` : ''
       const dataTargetZh = development ? `\n数据目标：${dataRoot}` : ''
       const outcome = await approval.request({
@@ -2700,8 +2691,7 @@ export class ApplicationBridge extends TypertRemoteService {
       caller: request.caller,
       capability: request.capability,
       reason: request.reason,
-      /* v8 ignore next -- the runtime always supplies the preview; old callers may omit it */
-      ...(request.preview === undefined ? {} : { preview: request.preview }),
+      preview: request.preview,
       interaction: request.interaction,
       at: new Date().toISOString(),
     }

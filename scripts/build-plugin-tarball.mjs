@@ -108,7 +108,7 @@ function stripSourceMapComments(root) {
 /** Copy the files a published bundle needs into the pack root. */
 function copyBundle() {
   mkdirSync(PACK_ROOT, { recursive: true })
-  for (const name of ['package.json', 'cordis.patch.yml', 'deployment.yml']) {
+  for (const name of ['package.json', 'cordis.patch.yml', 'deployment.yml', 'icon.svg']) {
     cpSync(join(BUNDLE_DIR, name), join(PACK_ROOT, name))
   }
   // Plugin display metadata (locale dictionaries) travels with the bundle so
@@ -116,6 +116,12 @@ function copyBundle() {
   // evaluating any code. Optional: a bundle without locale text still loads.
   if (existsSync(join(BUNDLE_DIR, 'locale'))) {
     cpSync(join(BUNDLE_DIR, 'locale'), join(PACK_ROOT, 'locale'), { recursive: true })
+  }
+  // The plugin detail page renders the document `meta.detail` names. It ships
+  // with the bundle because the profile's plugin manager reads it without
+  // activating the plugin.
+  if (existsSync(join(BUNDLE_DIR, 'docs'))) {
+    cpSync(join(BUNDLE_DIR, 'docs'), join(PACK_ROOT, 'docs'), { recursive: true })
   }
   cpSync(join(BUNDLE_DIR, 'lib'), join(PACK_ROOT, 'lib'), { recursive: true })
   const license = join(ROOT, 'LICENSE')
@@ -170,6 +176,8 @@ function main() {
     'package/cordis.patch.yml',
     'package/deployment.yml',
     'package/LICENSE',
+    'package/icon.svg',
+    'package/docs/DETAIL.md',
     'package/locale/en.json',
     'package/locale/zh.json',
     'package/lib/index.js',

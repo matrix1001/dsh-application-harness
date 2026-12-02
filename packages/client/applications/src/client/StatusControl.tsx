@@ -60,7 +60,9 @@ export function StatusControl({ notices, panelId, t }: StatusControlProps): Reac
   const tone = actionable.some(notice => notice.tone === 'error')
     ? 'error'
     : count > 0 ? 'warning' : 'neutral'
-  const label = count === 0 ? t('notices.normal') : `${t('notices.label')} (${String(count)})`
+  // WCAG 2.5.3 wants the visible text inside the accessible name, and axe reads
+  // a count buried in parentheses as missing; lead with the number the user sees.
+  const label = count === 0 ? t('notices.normal') : t('notices.count', { count: String(count) })
   return (
     <div className={css.statusWrap} ref={wrap}>
       <button

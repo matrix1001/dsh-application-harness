@@ -39,6 +39,7 @@ import {
   MAX_BRIEFING_TITLE,
   parseBriefing,
   PREVIEW_LIMIT,
+  recordOf,
 } from './model.ts'
 import type {
   Briefing,
@@ -70,8 +71,10 @@ export const HOME_CALLS: readonly AppCall[] = [
   { app: 'notes', ops: ['list'] },
 ]
 
-/** The most entries one inbox read contributes to the change feed/briefing. */
+/** The most entries one inbox group contributes to a read, and the briefing's inbox budget. */
 const MAX_INBOX_ITEMS = 8
+/** The most sources one Home read considers; the inbox page itself still lists all. */
+const MAX_INBOX_GROUPS = 100
 /** The most tasks/notes one briefing read contributes. */
 const MAX_TODO_ITEMS = 8
 const MAX_NOTE_ITEMS = 4
@@ -105,14 +108,17 @@ export interface ClearChangesResult {
 /** One normalized inbox entry, kept only for this read. */
 interface InboxItem {
   id: string
+  sourceId: string
   title: string
   summary: string
   source?: string
+  sourceTotal?: number
+  sourceHasMore?: boolean
   needRead?: boolean
   at?: number
+  createdAt?: number
   fetchedAt?: number
   publishedAt?: number
-  readAt?: number
 }
 /** One normalized task, kept only for this read. */
 interface TodoItem {
@@ -135,7 +141,13 @@ interface NoteItem {
 }
 /** The three normalized source lists behind one overview read. */
 interface Collected {
-  inbox: { card: InboxCard; items: InboxItem[]; counts: { unseen?: number; unread?: number; needRead?: number; saved?: number } }
+  inbox: {
+    card: InboxCard
+    items: InboxItem[]
+    /** The bounded, source-diverse selection one briefing call sees. */
+    briefing: InboxItem[]
+    counts: { unseen?: number; unread?: number; needRead?: number; saved?: number }
+  }
   todo: { card: TodoCard; items: TodoItem[] }
   notes: { card: NotesCard; items: NoteItem[] }
 }
@@ -144,11 +156,6 @@ interface BriefingCache {
   signature: string
   at: number
   value: Briefing
-}
-
-/** Read one untrusted value as a plain record. */
-function recordOf(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 }
 
 /** Read one untrusted value as a list of plain records (non-records are dropped). */
@@ -313,10 +320,7 @@ export class HomeApp {
       return { ...cached.value, cached: true }
     }
 
-    const allowed = new Set<string>()
-    for (const item of collected.inbox.items) allowed.add(`inbox:${item.id}`)
-    for (const item of collected.todo.items) allowed.add(`todo:${item.id}`)
-    for (const item of collected.notes.items) allowed.add(`notes:${item.id}`)
+    const allowed = this.briefingAllowed(collected, generatedAt)
 
     const result = await this.model.ask({
       prompt: buildBriefingPrompt(input),
@@ -395,45 +399,89 @@ export class HomeApp {
 
   /** The inbox read: grouped entries with their source names and counts. */
   private async collectInbox(ctx: OperationContext): Promise<Collected['inbox']> {
-    const { outcome } = await peerCall(ctx, 'inbox', 'listGroups', { view: 'inbox', perGroup: MAX_INBOX_ITEMS })
-    if (outcome === undefined) return { card: { available: false, failure: { kind: 'transport' } }, items: [], counts: {} }
-    if (outcome.status !== 'success') return { card: { available: false, failure: failureOf(outcome) }, items: [], counts: {} }
+    const { outcome } = await peerCall(ctx, 'inbox', 'listGroups', { view: 'inbox', perGroup: MAX_INBOX_ITEMS, maxGroups: MAX_INBOX_GROUPS })
+    if (outcome === undefined) return { card: { available: false, failure: { kind: 'transport' } }, items: [], briefing: [], counts: {} }
+    if (outcome.status !== 'success') return { card: { available: false, failure: failureOf(outcome) }, items: [], briefing: [], counts: {} }
     const result = recordOf(outcome.result)
     const counts = recordOf(result?.['counts'])
     const items: InboxItem[] = []
+    // One slot per source, in the inbox's own group order (actionable first,
+    // then newest): the preview and the briefing rotate across the slots so one
+    // busy feed cannot fill them.
+    const slots: InboxItem[][] = []
     for (const group of recordsOf(result?.['groups'])) {
       if (group['removed'] === true) continue
       const source = textOf(group['name'])
+      // Manual links form one logical source for the feed's per-source quota,
+      // even though the inbox stores no source row for them.
+      const sourceId = textOf(group['sourceId']) ?? 'manual'
+      const sourceTotal = countOf(group['total'])
+      const sourceHasMore = group['hasMore'] === true
+      const slot: InboxItem[] = []
       for (const entry of recordsOf(group['entries'])) {
         const id = textOf(entry['id'])
         const title = textOf(entry['title'])
         if (id === undefined || title === undefined) continue
         const fetchedAt = countOf(entry['fetchedAt'])
         const publishedAt = countOf(entry['publishedAt'])
+        const createdAt = countOf(entry['createdAt'])
         const readAt = countOf(entry['readAt'])
-        const needRead = entry['needRead'] === true
+        // The count is an unread actionable count; a read entry must not carry
+        // the "需读" badge in the preview and contradict that count.
+        const needRead = entry['needRead'] === true && readAt === undefined
         const at = publishedAt ?? fetchedAt
-        items.push({
+        const item: InboxItem = {
           id,
           title,
           summary: clampText(textOf(entry['summary']) ?? '', MAX_SUMMARY),
+          sourceId,
           ...(source === undefined ? {} : { source }),
+          ...(sourceTotal === undefined ? {} : { sourceTotal }),
+          ...(sourceHasMore ? { sourceHasMore: true } : {}),
           needRead,
           ...(at === undefined ? {} : { at }),
+          ...(createdAt === undefined ? {} : { createdAt }),
           ...(fetchedAt === undefined ? {} : { fetchedAt }),
           ...(publishedAt === undefined ? {} : { publishedAt }),
-          ...(readAt === undefined ? {} : { readAt }),
-        })
+        }
+        items.push(item)
+        slot.push(item)
       }
+      if (slot.length > 0) slots.push(slot)
     }
     items.sort((left, right) => (right.at ?? 0) - (left.at ?? 0) || left.id.localeCompare(right.id))
-    const recent: InboxPreview[] = items.slice(0, PREVIEW_LIMIT).map(item => ({
+    const preview = (item: InboxItem): InboxPreview => ({
       id: item.id,
       title: item.title,
       ...(item.at === undefined ? {} : { at: item.at }),
       ...(item.source === undefined ? {} : { source: item.source }),
       needRead: item.needRead === true,
-    }))
+    })
+    const recent: InboxPreview[] = []
+    for (let index = 0; index < PREVIEW_LIMIT && recent.length < PREVIEW_LIMIT; index += 1) {
+      for (const slot of slots) {
+        const item = slot[index]
+        if (item === undefined) continue
+        recent.push(preview(item))
+        if (recent.length >= PREVIEW_LIMIT) break
+      }
+    }
+    // The rotation picks the sources; the card itself is still "newest first"
+    // so its dates do not jump backwards.
+    recent.sort((left, right) => (right.at ?? 0) - (left.at ?? 0) || left.id.localeCompare(right.id))
+    // The briefing gets the same rotation, bounded to its own input budget.
+    const briefing: InboxItem[] = []
+    for (let index = 0; index < MAX_INBOX_ITEMS && briefing.length < MAX_INBOX_ITEMS; index += 1) {
+      let added = false
+      for (const slot of slots) {
+        const item = slot[index]
+        if (item === undefined) continue
+        briefing.push(item)
+        added = true
+        if (briefing.length >= MAX_INBOX_ITEMS) break
+      }
+      if (!added) break
+    }
     const unseen = countOf(counts?.['unseen'])
     const unread = countOf(counts?.['unread'])
     const needRead = countOf(counts?.['needRead'])
@@ -448,6 +496,7 @@ export class HomeApp {
         recent,
       },
       items,
+      briefing,
       counts: {
         ...(unseen === undefined ? {} : { unseen }),
         ...(unread === undefined ? {} : { unread }),
@@ -459,7 +508,7 @@ export class HomeApp {
 
   /** The todo read: counts and the most urgent open tasks. */
   private async collectTodo(ctx: OperationContext, now: number): Promise<Collected['todo']> {
-    const { outcome } = await peerCall(ctx, 'todo', 'listTasks', { includeCompleted: true })
+    const { outcome } = await peerCall(ctx, 'todo', 'listTasks', { includeCompleted: true, includeNotes: false })
     if (outcome === undefined) return { card: { available: false, failure: { kind: 'transport' } }, items: [] }
     if (outcome.status !== 'success') return { card: { available: false, failure: failureOf(outcome) }, items: [] }
     const items: TodoItem[] = []
@@ -538,6 +587,10 @@ export class HomeApp {
       inbox: collected.inbox.items.map(item => ({
         id: item.id,
         title: item.title,
+        sourceId: item.sourceId,
+        ...(item.createdAt === undefined ? {} : { createdAt: item.createdAt }),
+        ...(item.sourceTotal === undefined ? {} : { sourceTotal: item.sourceTotal }),
+        ...(item.sourceHasMore === true ? { sourceHasMore: true } : {}),
         ...(item.fetchedAt === undefined ? {} : { fetchedAt: item.fetchedAt }),
         ...(item.publishedAt === undefined ? {} : { publishedAt: item.publishedAt }),
         ...(item.source === undefined ? {} : { source: item.source }),
@@ -565,7 +618,7 @@ export class HomeApp {
   /** Bound and shape the material one briefing call sees. */
   private briefingInput(collected: Collected, changes: { items: readonly ChangeItem[] }, language: BriefingLanguage, now: number): BriefingInput {
     const today = localDate(now)
-    const inboxItems = collected.inbox.items.slice(0, MAX_INBOX_ITEMS).map(item => ({
+    const inboxItems = collected.inbox.briefing.map(item => ({
       title: clampText(item.title, MAX_BRIEFING_TITLE),
       ...(item.source === undefined ? {} : { source: item.source }),
       ...(item.summary === '' ? {} : { summary: item.summary }),
@@ -605,6 +658,24 @@ export class HomeApp {
       notes: noteItems,
       changes: changeItems,
     }
+  }
+
+  /**
+   * The records one briefing prompt with this input can legitimately name:
+   * exactly the source-diverse slices `briefingInput` sends, not every record
+   * Home happened to read.
+   */
+  private briefingAllowed(collected: Collected, now: number): Set<string> {
+    const allowed = new Set<string>()
+    for (const item of collected.inbox.briefing) allowed.add(`inbox:${item.id}`)
+    const today = localDate(now)
+    const todo = collected.todo.items
+      .filter(item => item.completedAt === undefined)
+      .sort(byUrgency(today))
+      .slice(0, MAX_TODO_ITEMS)
+    for (const item of todo) allowed.add(`todo:${item.id}`)
+    for (const item of collected.notes.items.slice(0, MAX_NOTE_ITEMS)) allowed.add(`notes:${item.id}`)
+    return allowed
   }
 }
 

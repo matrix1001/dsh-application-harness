@@ -147,8 +147,12 @@ Write `tmp/dsh-upgrade-<version>.md` with:
 Clean only temporary material:
 
 ```sh
-rm -rf tmp/plugin-e2e tmp/browser tmp/gate-home /tmp/dsh-gate-ws
+rm -rf tmp/plugin-e2e tmp/browser tmp/vitest-cache
 ```
+
+The isolated gate creates its home and workspace with `mkdtemp` under the OS
+temporary dir (`dsh-release-home-*`, `dsh-release-ws-*`) and removes them unless
+`--keep` was passed; only clean leftovers from a crashed run.
 
 Keep the report out of Git. Do not commit, tag or push without the normal
 explicit confirmation.

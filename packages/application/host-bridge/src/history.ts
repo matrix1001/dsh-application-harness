@@ -16,7 +16,8 @@
 
 import { BoundedHistoryQueue, type HistoryReader, type HistorySink } from '@matrix1001/dsh-application-harness-runtime'
 import type { HistoryRecord } from '@matrix1001/dsh-application-harness-runtime'
-import { appendRotated, callerOf, isRecord, readJsonl } from './jsonl.ts'
+import { appendRotated, callerOf, readJsonl } from './jsonl.ts'
+import { isPlainRecord } from './platform-files.ts'
 
 /** The soft per-file ceiling: the next append rotates first once this is exceeded. */
 export const HISTORY_FILE_LIMIT = 2 * 1024 * 1024
@@ -127,7 +128,7 @@ class JsonlHistoryStore {
 
 /** Validate one JSONL line as a HistoryRecord; `undefined` when it is not one. */
 function recordOf(value: unknown): HistoryRecord | undefined {
-  if (!isRecord(value)) return undefined
+  if (!isPlainRecord(value)) return undefined
   if (typeof value.callId !== 'string' || typeof value.target !== 'string' || typeof value.op !== 'string') return undefined
   if (typeof value.startedAt !== 'string' || typeof value.endedAt !== 'string') return undefined
   const status = value.status

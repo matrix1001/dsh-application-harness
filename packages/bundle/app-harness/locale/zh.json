@@ -1,6 +1,7 @@
 {
   "meta": {
-    "title": "application-harness",
-    "description": "为 DeepSeek Harness 提供应用运行、页面、权限和 AI 调用能力。"
+    "title": "Application Harness",
+    "description": "为 DeepSeek Harness 提供应用运行、页面、权限和 AI 调用能力。",
+    "detail": "docs/DETAIL.md"
   }
 }

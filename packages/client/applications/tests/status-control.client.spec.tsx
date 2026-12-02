@@ -49,7 +49,9 @@ describe('the header status control', () => {
     render(createElement(StatusControl, { notices, panelId: 'status-panel', t }))
     const button = document.querySelector('[data-app-status]') as HTMLElement
     expect(button.getAttribute('data-tone')).toBe('error')
-    expect(button.getAttribute('aria-label')).toBe('notices.label (2)')
+    // The label is the counted key so the visible number leads the accessible
+    // name (WCAG 2.5.3); the fake `t` returns keys, so only the key is observable.
+    expect(button.getAttribute('aria-label')).toBe('notices.count')
     expect(document.querySelector('[data-app-status-anchor]')).toBeNull()
     expect(document.querySelector('[data-app-status-count]')?.textContent).toBe('2')
   })

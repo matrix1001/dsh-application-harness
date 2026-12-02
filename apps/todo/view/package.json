@@ -1,6 +1,6 @@
 {
   "name": "@matrix1001/dsh-application-harness-todo-view",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "The todo application page for the applications shell",
   "type": "module",
   "main": "lib/index.js",

@@ -257,13 +257,18 @@ export function parsePatchYaml(text) {
 
 /**
  * Every package specifier ONE patch layer mounts: a row that carries a `name`
- * and is not disabled, plus every enabled entry of an `insert` list. A row
- * without a name only overrides an existing row and adds no package; a
- * `disabled: true` row is declared but not mounted, so its package may
- * legitimately be absent from the execution source; and a row carrying BOTH a
- * top-level `name` and an `insert` contributes only its insert entries — the
- * platform destructures `{ id, insert, name, … }` and mounts the insert branch
- * alone, so the top-level name is never mounted (PL7 ②, 2026-09-19).
+ * and is not disabled, plus every enabled entry of an `insert` list, of a
+ * group's `config`, and of a preset row's `config.plugins`. A row without a
+ * name only overrides an existing row and adds no package; a `disabled: true`
+ * row is declared but not mounted, so its package may legitimately be absent
+ * from the execution source; a row carrying BOTH a top-level `name` and an
+ * `insert` contributes only its insert entries — the platform destructures
+ * `{ id, insert, name, … }` and mounts the insert branch alone, so the
+ * top-level name is never mounted (PL7 ②, 2026-09-19); and a GROUP row
+ * (`group: true` or `name: cordis:group`) mounts its `config` entries as rows
+ * and never its own name — demanding `cordis:group` as a package failed the
+ * preflight for any profile carrying a group row, such as the terminal bundle
+ * (2026-12-01).
  *
  * Only a literal `true` disables: a platform patch's conditional disable is a
  * `!!js` expression, which the preflight's YAML schema reads as an opaque string
@@ -283,6 +288,31 @@ export function patchRowNames(document) {
   return names
 }
 
+/**
+ * Whether a row is a GROUP container. The loader mounts a group's `config`
+ * entries as rows and never the group's own `name` (`dsh-app-boot`'s `rowIds`
+ * and `insertedPackageNames`); `group: true` is the shape the terminal bundle
+ * uses, `cordis:group` the classic marker, and the profile builder treats the
+ * group plugin's own package name the same way.
+ * @param {Record<string, unknown>} record - one parsed patch row.
+ * @returns whether the row is a group, not a package.
+ */
+function isGroupRow(record) {
+  return record.group === true || record.name === 'cordis:group' || record.name === '@deepseek-ai/cordis-plugin-group'
+}
+
+/**
+ * The child rows a row mounts beside its own name: a group's `config` array, or
+ * the rows an agent-preset row lists under `config.plugins` (the platform's
+ * `insertedPackageNames` reads the same two places).
+ * @param {Record<string, unknown>} record - one parsed patch row.
+ * @returns the child rows, or an empty array when the row has none.
+ */
+function childRows(record) {
+  const rows = isGroupRow(record) ? record.config : /** @type {{ plugins?: unknown }} */ (record.config)?.plugins
+  return Array.isArray(rows) ? rows : []
+}
+
 /** Append one row's mounted specifiers (see {@link patchRowNames} for the rules). */
 function collectRowNames(row, names) {
   if (row === null || typeof row !== 'object') return
@@ -294,7 +324,13 @@ function collectRowNames(row, names) {
     for (const inserted of record.insert) collectRowNames(inserted, names)
     return
   }
+  // A group is a container, not a package: only its config rows mount.
+  if (isGroupRow(record)) {
+    if (enabled) for (const child of childRows(record)) collectRowNames(child, names)
+    return
+  }
   if (enabled && typeof record.name === 'string') names.push(record.name)
+  if (enabled) for (const child of childRows(record)) collectRowNames(child, names)
 }
 
 /**
@@ -309,6 +345,12 @@ function collectRowNames(row, names) {
  * The platform's own web-app patch ships such a row (the Schedule overlay flips
  * `ui-schedule`'s `disabled: true` back on), which is why unioning the layers
  * without composing them under-required the artifact set (PL7 ①).
+ *
+ * Child rows are composed like any other row (a group's `config` entries, a
+ * preset row's `config.plugins`). A later layer that only disables a group by
+ * `id` is not composed: its children stay demanded, which over-requires rather
+ * than missing an artifact — every child is a dependency of the bundle that
+ * declares the group.
  * @param {unknown[]} layers - parsed patch documents, in application order.
  * @returns {string[]} the mounted specifiers, in first-declaration order.
  */
@@ -325,9 +367,15 @@ export function mergedPatchRowNames(layers) {
       for (const inserted of entry.insert) record(inserted)
       return
     }
+    // A group mounts its config rows, never its own name.
+    if (isGroupRow(entry)) {
+      if (entry.disabled !== true) for (const child of childRows(entry)) record(child)
+      return
+    }
     const id = typeof entry.id === 'string' ? entry.id : undefined
     if (id === undefined) {
       if (entry.disabled !== true && typeof entry.name === 'string') order.push({ name: entry.name })
+      if (entry.disabled !== true) for (const child of childRows(entry)) record(child)
       return
     }
     if (!byId.has(id)) {
@@ -340,6 +388,7 @@ export function mergedPatchRowNames(layers) {
     if (typeof entry.name === 'string') state.names = [entry.name]
     if (entry.disabled === true) state.disabled = true
     else if (entry.disabled === false) state.disabled = false
+    if (entry.disabled !== true) for (const child of childRows(entry)) record(child)
   }
   for (const layer of layers) {
     if (!Array.isArray(layer)) continue

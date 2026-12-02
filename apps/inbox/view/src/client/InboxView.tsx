@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { type ApplicationViewProps } from '@matrix1001/dsh-application-harness-client-applications/client'
-import { EmptyState, LocalFailure, NoticeLayer, ReadFailure, TabBar, failureKindOf, hasAppCode, outcomeFailure, outcomeMessage, outcomeValue, safeHrefForExternal, renderMarkdown, useConfirm, useNotice, usePageEscape, useScrollMemory, useUiChoice, useUiField, useViewportReport, type FailureDetail, type FailureKind } from '@matrix1001/dsh-application-harness-client-chrome'
+import { EmptyState, LocalFailure, NoticeLayer, ReadFailure, TabBar, failureKindOf, hasAppCode, outcomeFailure, outcomeMessage, outcomeValue, safeHrefForExternal, renderMarkdown, useConfirm, useNotice, usePageEscape, useScrollMemory, useUiChoice, useUiField, type FailureDetail, type FailureKind } from '@matrix1001/dsh-application-harness-client-chrome'
 import { ObjectReference } from '@matrix1001/dsh-application-harness-client-object-reference'
 import { Button, FenceCodeBlock, IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, IconEllipsisOutlineRegular, IconQueueOutlineRegular, Menu, MenuItemButton, Modal } from '@matrix1001/dsh-application-harness-client-chrome'
 import { NS } from './locales.ts'
@@ -103,6 +103,8 @@ interface Group {
 }
 interface GroupsResult { groups: Group[]; total: number; filteredUnread?: number; filteredNeedRead?: number; totalGroups: number; counts: Counts }
 interface SourcesResult { sources: Source[]; health: { total: number; ok: number; error: number; paused: number } }
+/** The loaded list page(s) kept in view state, so a remount restores the content the reader left. */
+interface ListSnapshot { key: string; entries: Entry[]; groups: Group[] }
 
 type Outcome = Awaited<ReturnType<ApplicationViewProps['call']>>
 
@@ -134,15 +136,6 @@ function when(value: number | undefined, locale: string): string {
   }).format(date)
 }
 
-/**
- * Whether one entry still belongs to the list of the given tab and filter.
- * Writes never change the source-kind or search filters, so only these facts
- * decide whether a written entry has to leave the visible list.
- * @param target - the entry after the write.
- * @param tab - the active tab.
- * @param filter - the active filter chip.
- * @returns whether the entry still matches.
- */
 /** The host of one source URL, used when a stored name is only an auto-generated number. */
 function hostOfUrl(url: string): string {
   try {
@@ -162,6 +155,15 @@ function groupKeyOf(group: Group): string {
   return group.sourceId ?? 'manual'
 }
 
+/**
+ * Whether one entry still belongs to the list of the given tab and filter.
+ * Writes never change the source-kind or search filters, so only these facts
+ * decide whether a written entry has to leave the visible list.
+ * @param target - the entry after the write.
+ * @param tab - the active tab.
+ * @param filter - the active filter chip.
+ * @returns whether the entry still matches.
+ */
 function entryMatchesView(target: Pick<Entry, 'favorite' | 'readAt'>, tab: Tab, filter: Filter): boolean {
   if (tab === 'saved' && !target.favorite) return false
   if (filter === 'unread' && target.readAt !== undefined) return false
@@ -178,7 +180,7 @@ export function InboxPage({ locale, ...props }: InboxPageProps) {
 }
 
 /** The inbox page: inbox / saved / sources, a reader and the small management dialogs. */
-export function InboxView({ call, running, onChanged, pageContext, registerLeaveGuard, route, ui, viewport, t, language = 'zh', navigation, resolveObject, openManagement }: InboxViewProps & { language?: string }) {
+export function InboxView({ call, running, onChanged, pageContext, registerLeaveGuard, route, ui, t, language = 'zh', navigation, resolveObject, openManagement }: InboxViewProps & { language?: string }) {
   const [tab, setTab] = useUiChoice<Tab>(ui, 'tab', ['inbox', 'saved', 'sources'], 'inbox')
   const [filter, setFilter] = useUiChoice<Filter>(ui, 'filter', ['all', 'need', 'unread'], 'all')
   const [layout, setLayout] = useUiChoice<Layout>(ui, 'layout', ['source', 'time'], 'source')
@@ -190,10 +192,20 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
   const [kind, setKind] = useUiField<string>(ui, 'kind', '', (value): value is string => typeof value === 'string')
   const [query, setQuery] = useUiField<string>(ui, 'query', '', (value): value is string => typeof value === 'string')
   const [search, setSearch] = useState(query)
-  const [entries, setEntries] = useState<Entry[]>([])
-  const [groups, setGroups] = useState<Group[]>([])
-  const [entriesLoaded, setEntriesLoaded] = useState(false)
-  useViewportReport(viewport, `inbox:${tab}`, entriesLoaded)
+  const listKey = useMemo(() => JSON.stringify({ tab, filter, layout, kind, sourceFilter, search: search.trim() }), [tab, filter, layout, kind, sourceFilter, search])
+  const [listSnapshot, setListSnapshot] = useUiField<ListSnapshot>(ui, 'listSnapshot', { key: '', entries: [], groups: [] }, (value): value is ListSnapshot => {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+    const snapshot = value as Partial<ListSnapshot>
+    return typeof snapshot.key === 'string' && Array.isArray(snapshot.entries) && Array.isArray(snapshot.groups)
+  })
+  const snapshotMatch = listSnapshot.key === listKey
+  const listSnapshotRef = useRef(listSnapshot)
+  listSnapshotRef.current = listSnapshot
+  const listKeyRef = useRef(listKey)
+  listKeyRef.current = listKey
+  const [entries, setEntries] = useState<Entry[]>(() => snapshotMatch ? listSnapshot.entries : [])
+  const [groups, setGroups] = useState<Group[]>(() => snapshotMatch ? listSnapshot.groups : [])
+  const [entriesLoaded, setEntriesLoaded] = useState(snapshotMatch)
   const [sourcesLoaded, setSourcesLoaded] = useState(false)
   const [readFailure, setReadFailure] = useState<{ readonly kind: FailureKind } & FailureDetail>()
   const [listFailure, setListFailure] = useState<FailureDetail>()
@@ -201,6 +213,12 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
   entriesLoadedRef.current = entriesLoaded
   const entriesRef = useRef<Entry[]>([])
   entriesRef.current = entries
+  const setListSnapshotRef = useRef(setListSnapshot)
+  setListSnapshotRef.current = setListSnapshot
+  useEffect(() => {
+    if (!entriesLoaded) return
+    setListSnapshotRef.current({ key: listKey, entries, groups })
+  }, [entries, groups, entriesLoaded, listKey])
   const [total, setTotal] = useState(0)
   const [filteredUnread, setFilteredUnread] = useState(0)
   const [filteredNeedRead, setFilteredNeedRead] = useState(0)
@@ -208,12 +226,21 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
   const [loadingGroup, setLoadingGroup] = useState<string>()
   const requestEpoch = useRef(0)
   const [counts, setCounts] = useState<Counts>({ unread: 0, needRead: 0, unseen: 0, saved: 0, all: 0 })
-  const [selected, setSelected] = useState<string>()
+  // The open record belongs to the page's view state: the shell unmounts the
+  // page when the center column moves to a conversation (or another panel), so
+  // a component-local selection would close the reader on the way back. The
+  // store outlives the mount; the effect below re-reads the entry.
+  const [selected, setSelected] = useUiField<string | undefined>(ui, 'selected', undefined, (value): value is string | undefined => value === undefined || typeof value === 'string')
   const readerRef = useRef<HTMLElement>(null)
   const listRef = useRef<HTMLElement>(null)
   const rowsRef = useRef<HTMLDivElement>(null)
+  const sourcesRef = useRef<HTMLDivElement>(null)
   const pageRef = useRef<HTMLDivElement>(null)
-  useScrollMemory(rowsRef, { key: `inbox:${tab}:${layout}`, ready: entriesLoaded })
+  useScrollMemory(rowsRef, {
+    key: `inbox:${tab}:${layout}:${filter}:${kind}:${sourceFilter}:${search.trim()}`,
+    ready: entriesLoaded,
+  })
+  useScrollMemory(sourcesRef, { key: tab === 'sources' ? 'inbox:sources' : undefined, ready: sourcesLoaded })
   const rowRefs = useRef(new Map<string, HTMLButtonElement>())
   /** The next successful first open asks for focus in the reader. */
   const focusReader = useRef(false)
@@ -228,6 +255,12 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
   const viewRef = useRef({ tab, filter, grouped })
   viewRef.current = { tab, filter, grouped }
   const [entry, setEntry] = useState<Entry>()
+  // The detail pane scrolls itself; its position belongs to the open entry, so
+  // switching to a conversation and back lands on the same passage.
+  useScrollMemory(readerRef, {
+    key: selected === undefined ? undefined : `inbox:reader:${selected}`,
+    ready: entry !== undefined,
+  })
   const [readerError, setReaderError] = useState<string>()
   const [sources, setSources] = useState<Source[]>([])
   const [health, setHealth] = useState({ total: 0, ok: 0, error: 0, paused: 0 })
@@ -309,9 +342,15 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
 
   const loadCurrent = useCallback(async (overrides: ListOverrides = {}, append = false) => {
     const useGroups = usesGroups(overrides)
+    const restoringSnapshot = listSnapshotRef.current.key === listKeyRef.current
     const request: Record<string, unknown> = listArgs(overrides)
     if (useGroups) request.perGroup = 5
     else if (append) request.offset = entriesRef.current.length
+    else if (restoringSnapshot && listSnapshotRef.current.entries.length > 50) {
+      // Re-read the whole page the reader had loaded, not just the first 50:
+      // otherwise the restored position would clamp to a shorter list.
+      request.limit = Math.min(200, listSnapshotRef.current.entries.length)
+    }
     const epoch = ++requestEpoch.current
     const outcome = await call(useGroups ? 'listGroups' : 'listEntries', request as never)
     if (epoch !== requestEpoch.current) return
@@ -336,7 +375,41 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
         else setReadFailure({ kind: 'other', message: 'inbox: listGroups returned no groups' })
         return
       }
-      setGroups(groupedResult.groups)
+      let groupsToSet = groupedResult.groups
+      if (restoringSnapshot) {
+        const restored = new Map(listSnapshotRef.current.groups.map(group => [groupKeyOf(group), group.entries.length]))
+        const extras = await Promise.all(groupsToSet.map(async (group) => {
+          const wanted = restored.get(groupKeyOf(group)) ?? 0
+          const missing = wanted - group.entries.length
+          if (missing <= 0) return undefined
+          const extraRequest: Record<string, unknown> = {
+            view: tab === 'saved' ? 'saved' : 'inbox',
+            offset: group.entries.length,
+            limit: Math.min(200, missing),
+          }
+          if (group.sourceId === undefined) extraRequest.kind = 'manual'
+          else extraRequest.sourceId = group.sourceId
+          if (filter === 'unread') extraRequest.unread = true
+          if (filter === 'need') extraRequest.needRead = true
+          const extraOutcome = await call('listEntries', extraRequest as never)
+          /* v8 ignore next -- a newer list read owns the result */
+          if (epoch !== requestEpoch.current) return undefined
+          const extra = outcomeValue<ListResult>(extraOutcome)
+          /* v8 ignore next -- a failed extra page keeps the already loaded group */
+          if (extra === undefined) return undefined
+          return { key: groupKeyOf(group), entries: extra.entries }
+        }))
+        /* v8 ignore next -- the batch belongs to a newer list read */
+        if (epoch !== requestEpoch.current) return
+        groupsToSet = groupsToSet.map((group) => {
+          const extra = extras.find(item => item?.key === groupKeyOf(group))
+          if (extra === undefined) return group
+          const known = new Set(group.entries.map(entry => entry.id))
+          const entries = [...group.entries, ...extra.entries.filter(entry => !known.has(entry.id))]
+          return { ...group, entries, hasMore: entries.length < group.total }
+        })
+      }
+      setGroups(groupsToSet)
       setEntries([])
       setTotal(groupedResult.total)
       setFilteredUnread(groupedResult.filteredUnread ?? groupedResult.groups.reduce((sum, group) => sum + group.unread, 0))
@@ -362,7 +435,7 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
     setReadFailure(undefined)
     setListFailure(undefined)
     setError(undefined)
-  }, [call, listArgs, usesGroups])
+  }, [call, filter, listArgs, search, tab, usesGroups])
 
   const loadMore = useCallback(async () => {
     /* v8 ignore next -- the button is hidden once the last page is loaded; this guards a double click */
@@ -459,11 +532,6 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
     if (viewRef.current.tab !== 'sources') void loadCurrent()
     void loadSources()
   }), [onChanged, loadCurrent, loadSources])
-  // A new filter or search is a new list: showing the previous scroll offset
-  // would land the reader in the middle (or the end) of the new result set.
-  useEffect(() => {
-    if (rowsRef.current !== null) rowsRef.current.scrollTop = 0
-  }, [filter, kind, search, sourceFilter])
   useEffect(() => {
     if (entry === undefined) { contextRef.current.report({ label: tRef.current('view.inbox') }); return undefined }
     return contextRef.current.report({
@@ -603,6 +671,10 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
       if (opening.current === id) opening.current = undefined
     }
   }, [applyEntryRead, call])
+  // The route effect must not re-run when a data refresh replaces `open`;
+  // it consumes the route once and then uses the latest opener.
+  const openRef = useRef(open)
+  openRef.current = open
 
   useEffect(() => {
     if (selected === undefined) openSeq.current += 1
@@ -613,8 +685,14 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
     // A row click already opened this entry; opening it again here would fetch
     // and resolve the same entry twice.
     if (opening.current === selected) return
-    void open(selected)
-  }, [entry, open, readerError, selected])
+    void open(selected).then((result) => {
+      if (!result.missing) return
+      setReaderError(undefined)
+      setEntry(undefined)
+      setSelected(undefined)
+      toast(tRef.current('view.recordGone'))
+    })
+  }, [entry, open, readerError, selected, toast])
 
   // A return from another application lands here with the origin record. The
   // page is master of its own reader: consume the route by opening the entry,
@@ -623,16 +701,17 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
     const target = route?.record
     if (route?.appId !== 'inbox' || target === undefined || target.kind !== 'entry') return
     if (target.appId !== undefined && target.appId !== 'inbox') return
+    navigation?.consumeRoute()
     if (route.view === 'inbox' || route.view === 'saved' || route.view === 'sources') setTab(route.view)
     dismiss()
-    void open(target.id).then((result) => {
+    void openRef.current(target.id).then((result) => {
       if (result.ok || !result.missing) return
       setReaderError(undefined)
       setEntry(undefined)
       setSelected(undefined)
       toast(tRef.current('view.recordGone'))
     })
-  }, [route, open])
+  }, [route])
 
   // Opening moves focus into the reader; a failed open keeps the list focus.
   useEffect(() => {
@@ -718,6 +797,7 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
   const changeTab = (next: string): void => {
     const value = next as Tab
     setTab(value)
+    setEntriesLoaded(false)
     setSelected(undefined)
     setEntry(undefined)
     setReaderError(undefined)
@@ -1533,7 +1613,7 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
               />
             )
         ) : activeSources.length === 0 && removedSources.length === 0 ? (
-          <div className={css.sources} data-inbox-sources>
+          <div className={css.sources} data-inbox-sources ref={sourcesRef}>
             <EmptyState
               title={t('view.sourcesEmptyTitle')}
               body={t('view.sourcesEmptyBody')}
@@ -1542,7 +1622,7 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
             />
           </div>
         ) : (
-        <div className={css.sources} data-inbox-sources>
+        <div className={css.sources} data-inbox-sources ref={sourcesRef}>
           <div className={css.sourcesSummary} data-inbox-sources-summary>
             <span className={css.sourcesTotal}>{t('view.sourcesSummary', { total: String(health.total) })}</span>
             <span className={css.healthPill} data-tone="ok">{t('view.healthOk')} {health.ok}</span>
@@ -1696,7 +1776,7 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
             ) : entry === undefined ? (
               <EmptyState title={t('view.loading')} data-inbox-reader-loading />
             ) : (
-              <>
+              <div className={css.readerBody}>
                 <div className={css.readerHead}>
                   <button type="button" className={css.back} onClick={closeReader} data-inbox-back>{t('view.back')}</button>
                   <span className={css.sourceSmall}>{sourceName(entry.sourceId)}</span>
@@ -1750,7 +1830,7 @@ export function InboxView({ call, running, onChanged, pageContext, registerLeave
                       <FenceCodeBlock lang={block.lang} code={block.code} streaming={false} labels={{ copyLabel: t('markdown.copy'), copiedLabel: t('markdown.copied') }} />
                     ),
                   })}</div>
-              </>
+              </div>
             )}
           </section>
         </div>

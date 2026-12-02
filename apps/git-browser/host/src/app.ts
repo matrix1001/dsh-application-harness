@@ -350,7 +350,7 @@ export function gitBrowserDeclaration(options: GitBrowserOptions): AppDeclaratio
     id: 'git-browser',
     name: 'git-browser',
     description: '只读 Git 浏览：`status`/`diff`/`log`/`show` 四个只读 op，返回工作区分组、文件级 unified patch、提交历史与提交详情；patch 有 1 MiB / 2000 行上限并显式标记截断与二进制',
-    version: '0.1.2',
+    version: '0.1.3-dev.0',
     generation: 2,
     data: { kind: 'none' },
     capabilities: ['process'],

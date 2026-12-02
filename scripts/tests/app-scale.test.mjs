@@ -54,3 +54,21 @@ test('the two agreed breakpoints do not warn', () => {
   const { warn } = checkStylesheet('@media (max-width: 720px) {\n}\n@container (min-width: 1040px) {\n}\n')
   assert.deepEqual(warn, [])
 })
+
+test('a literal content width is a hard failure, a token passes', () => {
+  const failing = checkStylesheet('.doc {\n  max-width: 720px;\n}\n')
+  assert.equal(failing.fail.length, 1)
+  assert.match(failing.fail[0], /literal content width/)
+  const passing = checkStylesheet('.doc {\n  max-width: var(--app-content-width-reading);\n}\n')
+  assert.deepEqual(passing.fail, [])
+})
+
+test('a content block can be exempted explicitly', () => {
+  const { fail } = checkStylesheet('.networkPage {\n  /* scale-exempt: compact settings form */\n  max-width: 620px;\n}\n')
+  assert.deepEqual(fail, [])
+})
+
+test('a control width is not a content-width failure', () => {
+  const { fail } = checkStylesheet('.select {\n  max-width: 160px;\n}\n')
+  assert.deepEqual(fail, [])
+})

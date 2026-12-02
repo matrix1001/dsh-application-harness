@@ -121,6 +121,24 @@ function makeProps(call: Call, overrides: Partial<ApplicationViewProps> = {}): A
   }
 }
 
+function uiStore(initial: Record<string, unknown> = {}): NonNullable<ApplicationViewProps['ui']> {
+  let snapshot = initial
+  const listeners = new Set<() => void>()
+  return {
+    getSnapshot: () => snapshot as never,
+    set: (patch) => {
+      const next: Record<string, unknown> = { ...snapshot }
+      for (const [key, value] of Object.entries(patch)) {
+        if (value === undefined) delete next[key]
+        else next[key] = value
+      }
+      snapshot = next
+      for (const listener of listeners) listener()
+    },
+    subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
+  }
+}
+
 function node(container: HTMLElement, selector: string): HTMLElement {
   const found = container.querySelector(selector)
   if (!(found instanceof HTMLElement)) throw new Error(`missing ${selector}`)
@@ -158,6 +176,55 @@ describe('home view', () => {
     expect(node(view.container, '[data-home-briefing]').getAttribute('data-home-briefing-state')).toBe('idle')
   })
 
+  it('shows how many entries one source pull stands for', async () => {
+    const overview = defaultOverview()
+    overview.changes.items = [
+      { id: 'b0', appId: 'inbox', kind: 'created', title: 'Busy entry', at: NOW - 500, source: 'Busy feed', count: 8, sourceTotal: 50, more: true },
+    ] as unknown as typeof overview.changes.items
+    const backend = makeBackend({ overview })
+    const view = render(<HomeView {...makeProps(backend.call)} t={t} />)
+    await waitFor(() => { expect(node(view.container, '[data-home-change-row="inbox:b0"]')).toBeTruthy() })
+    const row = node(view.container, '[data-home-change-row="inbox:b0"]')
+    expect(row.textContent).toContain('本批至少 8 条')
+    expect(row.textContent).toContain('来源共 50 条')
+  })
+
+  it('keeps the change filter across a remount', async () => {
+    const ui = uiStore()
+    const backend = makeBackend()
+    const first = render(<HomeView {...makeProps(backend.call, { ui })} t={t} />)
+    await waitFor(() => { expect(node(first.container, '[data-home-card="inbox"]')).toBeTruthy() })
+    fireEvent.click(node(first.container, '[data-home-filter="inbox"]'))
+    expect(node(first.container, '[data-home-filter="inbox"]').getAttribute('aria-pressed')).toBe('true')
+    first.unmount()
+
+    const second = render(<HomeView {...makeProps(backend.call, { ui })} t={t} />)
+    await waitFor(() => { expect(node(second.container, '[data-home-card="inbox"]')).toBeTruthy() })
+    expect(node(second.container, '[data-home-filter="inbox"]').getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('coalesces a burst of change notices into one overview read', async () => {
+    const listeners: Array<() => void> = []
+    const backend = makeBackend()
+    const view = render(
+      <HomeView
+        {...makeProps(backend.call, {
+          onChanged: (listener: () => void) => { listeners.push(listener); return () => undefined },
+        })}
+        t={t}
+      />,
+    )
+    await waitFor(() => { expect(node(view.container, '[data-home-card="inbox"]')).toBeTruthy() })
+    const overviews = (): number => backend.calls.filter(entry => entry.op === 'overview').length
+    const before = overviews()
+    await act(async () => {
+      listeners[0]?.()
+      listeners[0]?.()
+      await new Promise((resolve) => setTimeout(resolve, 350))
+    })
+    expect(overviews()).toBe(before + 1)
+  })
+
   it('prefers the shell registry names over its own copies', async () => {
     const backend = makeBackend()
     const applicationName = vi.fn((id: string) => id === 'inbox' ? 'Shell Inbox' : id === 'todo' ? 'Shell Todo' : undefined)
@@ -165,6 +232,7 @@ describe('home view', () => {
     await waitFor(() => { expect(node(view.container, '[data-home-card="inbox"]')).toBeTruthy() })
     expect(node(view.container, '[data-home-card="inbox"]').textContent).toContain('Shell Inbox')
     expect(node(view.container, '[data-home-card="todo"]').textContent).toContain('Shell Todo')
+    await waitFor(() => { expect(view.container.querySelector('[data-home-change-row="inbox:e1"]')).toBeTruthy() })
     expect(node(view.container, '[data-home-change-row="inbox:e1"]').textContent).toContain('Shell Inbox')
     expect(node(view.container, '[data-home-quick-stat="inbox"]').textContent).toContain('Shell Inbox')
     expect(node(view.container, '[data-home-card="notes"]').textContent).toContain('笔记')
@@ -522,5 +590,12 @@ describe('home styles', () => {
     const view = render(<HomeView {...makeProps(makeBackend().call)} t={t} />)
     await act(async () => { await Promise.resolve() })
     expect(view.container.querySelector('[data-home-page]')).toBeTruthy()
+  })
+
+  it('stacks a card item title and meta so a long source cannot squeeze the title', () => {
+    expect(cssText).toMatch(/\.item\s*\{[^}]*flex-direction:\s*column/u)
+    expect(cssText).toMatch(/\.item\s*\{[^}]*align-items:\s*stretch/u)
+    expect(cssText).toMatch(/\.itemMeta\s*\{[^}]*white-space:\s*normal/u)
+    expect(cssText).toMatch(/\.cards\s*\{[^}]*minmax\(280px,\s*1fr\)/u)
   })
 })

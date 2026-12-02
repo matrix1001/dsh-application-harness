@@ -1,7 +1,7 @@
 {
   "name": "@matrix1001/dsh-application-harness-tool-bridge",
   "description": "Application harness AI tool face for the DeepSeek Harness — one declaration-driven `applications` tool (view/read/call), a read-only `pages` context and a shared-draft `drafts` tool, scoped to marked application/development conversations and @-referenced applications; each call runs through the application runtime's one call path",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "engines": {
     "dsh": "0.2.3-alpha.3"
   },

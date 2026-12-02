@@ -1,7 +1,7 @@
 {
   "name": "@matrix1001/dsh-application-harness-store",
   "description": "Application data store (ctx.applicationStore): per-app SQLite documents/collections with namespace isolation, migrations, export and backup",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "engines": {
     "dsh": "0.2.3-alpha.3"
   },

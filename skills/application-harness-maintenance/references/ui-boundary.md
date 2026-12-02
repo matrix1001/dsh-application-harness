@@ -5,8 +5,9 @@
 `packages/client/chrome/src/ui/` owns the application-facing controls:
 
 - `Button`, `Switch`, `Tooltip`, `Modal`, `Menu` / `MenuItemButton`, `FenceCodeBlock`;
-- a small SVG icon set;
-- `snapshot-store.ts` for UI view state/preferences.
+- a small SVG icon set.
+
+`packages/client/chrome/src/snapshot-store.ts` owns the chrome's small observable store for UI state and the area's persisted preferences.
 
 `packages/client/applications` and the app views consume these through `@matrix1001/dsh-application-harness-client-chrome`. No production client file value-imports a `@deepseek-ai/dsh-client-*` package.
 

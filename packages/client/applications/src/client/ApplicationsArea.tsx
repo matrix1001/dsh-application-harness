@@ -101,11 +101,6 @@ export interface ApplicationsAreaInjected {
   readonly refresh: () => void
   /** Leave the area: the center column returns to the conversation. */
   readonly close: () => void
-  /**
-   * Cite the application page the area is showing in the conversation: the
-   * reference is captured now and the center column returns to the conversation,
-   * where the composer offers it as the `@page` chip.
-   */
   /** Every remembered application-area conversation, for the pane switcher. */
   readonly appConversationTargets: () => readonly { readonly workspaceId: string; readonly sessionId: string }[]
   /** Create another conversation in the current area workspace. */
@@ -137,7 +132,7 @@ export interface ApplicationsAreaInjected {
   /** Show a Session in the platform's main area, when that face exists. */
   readonly openSession: (sessionId: string) => void
   /** Attach or detach the current page pointer from the application conversation. */
-  readonly setAppConversationContextEnabled: (enabled: boolean, sessionId?: string) => Promise<void>
+  readonly setAppConversationContextEnabled: (enabled: boolean, sessionId: string) => Promise<void>
   /** Tell the host which Session the dock currently displays (only it carries page context). */
   readonly setPageContextSession: (sessionId: string | undefined) => void
   /** The host-assigned id of the page the dock currently displays. */
@@ -381,7 +376,8 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
     : t('menu.back')
   const onAreaBack = (): void => {
     if (navBack.canBack) props.navigation?.back()
-    else props.close()
+    else if (props.navigation === undefined) props.close()
+    else void props.navigation.canLeaveCurrent().then((allowed) => { if (allowed) props.close() })
   }
 
   // The selection survives the rows and the registrations moving, and only a
@@ -698,9 +694,10 @@ export function ApplicationsArea(props: ApplicationsAreaProps): ReactNode {
   }
   const progress = active === undefined ? [] : state.progress.filter(notice => notice.appId === active.id)
   if (progress.length > 0) {
+    const shown = progress.slice(0, 2)
     shellNotices.push({
       id: 'progress', tone: 'info',
-      text: progress.map(notice => `${notice.op}: ${notice.message}`).join(' · '),
+      text: `${shown.map(notice => `${notice.op}: ${notice.message}`).join(' · ')}${progress.length > shown.length ? ` · +${String(progress.length - shown.length)}` : ''}`,
       anchor: { 'data-app-progress': '' },
     })
   }

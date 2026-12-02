@@ -192,6 +192,7 @@
     "@types/react-dom": "~19.3",
     "@vitest/coverage-v8": "4.1.10",
     "anser": "^2.3.5",
+    "axe-core": "4.14.1",
     "clsx": "^2.0.0",
     "diff": "^9.0.0",
     "immer": "^10.1.1",

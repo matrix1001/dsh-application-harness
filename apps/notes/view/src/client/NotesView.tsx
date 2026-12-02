@@ -3,7 +3,7 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import type { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { type ApplicationViewProps } from '@matrix1001/dsh-application-harness-client-applications/client'
-import { EmptyState, NoticeLayer, ReadFailure, TabBar, failureKindOf, formatMediumDateTime, formatMonthDay, formatTimeOfDay, formatYearMonthDay, hasAppCode, isPermissionKind, outcomeFailure, outcomeMessage, outcomeValue, renderMarkdown, useConfirm, useNotice, useScrollMemory, useUiChoice, useUiField, useViewportReport, type FailureDetail, type FailureKind } from '@matrix1001/dsh-application-harness-client-chrome'
+import { EmptyState, NoticeLayer, ReadFailure, TabBar, failureKindOf, formatMediumDateTime, formatMonthDay, formatTimeOfDay, formatYearMonthDay, hasAppCode, isPermissionKind, outcomeFailure, outcomeMessage, outcomeValue, renderMarkdown, useConfirm, useNotice, useScrollMemory, useUiChoice, useUiField, type FailureDetail, type FailureKind } from '@matrix1001/dsh-application-harness-client-chrome'
 import { Button, FenceCodeBlock, Modal } from '@matrix1001/dsh-application-harness-client-chrome'
 import { NS, type NotesKey } from './locales.ts'
 import css from './NotesView.module.css'
@@ -176,7 +176,7 @@ export function NotesPage({ locale, ...props }: NotesPageProps) {
  * shell's `call` face, so a revoked storage grant or a stale version is
  * reported by the same operation path the agent uses.
  */
-export function NotesView({ call, running, onChanged, pageContext, drafts, registerLeaveGuard, route, ui, viewport, openManagement, t }: NotesViewProps) {
+export function NotesView({ call, running, onChanged, pageContext, drafts, registerLeaveGuard, route, ui, openManagement, navigation, t }: NotesViewProps) {
   const [notes, setNotes] = useState<NoteSummary[]>([])
   const [selected, setSelected] = useUiField<string | undefined>(ui, 'selected', undefined, (value): value is string | undefined => value === undefined || typeof value === 'string')
   const [draft, setDraft] = useState<Note>()
@@ -191,7 +191,6 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
   const [query, setQuery] = useUiField<string>(ui, 'query', '', (value): value is string => typeof value === 'string')
   const [loaded, setLoaded] = useState(false)
   const [loading, setLoading] = useState(true)
-  useViewportReport(viewport, `notes:${scope}:${tag ?? ''}`, loaded)
   const [loadError, setLoadError] = useState<string>()
   const [readFailure, setReadFailure] = useState<{ readonly kind: FailureKind } & FailureDetail>()
   const loadedRef = useRef(false)
@@ -212,7 +211,7 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
   // Removing an attachment deletes its bytes for good: confirm first, through
   // the same shared layer the leave guard uses.
   const { confirm: confirmAttachmentDelete, dialog: attachmentConfirmDialog } = useConfirm()
-  const [preview, setPreview] = useState(true)
+  const [preview, setPreview] = useUiField<boolean>(ui, 'preview', true, (value): value is boolean => typeof value === 'boolean')
   const [detailOpen, setDetailOpen] = useUiField<boolean>(ui, 'detailOpen', false, (value): value is boolean => typeof value === 'boolean')
   const [shared, setShared] = useState(false)
   const [shareError, setShareError] = useState<string>()
@@ -356,8 +355,9 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
     setDraft(note)
     setSaved(note)
     // A just-created note stays in source mode no matter which of the two
-    // effects (create or selected→openNote) settles last.
-    setPreview(newNoteIdRef.current !== note.id)
+    // effects (create or selected→openNote) settles last. Existing notes keep
+    // the reader's current preview/source choice (persisted in `ui`).
+    if (newNoteIdRef.current === note.id) setPreview(false)
     setError(undefined)
     setSaveError(undefined)
     setConflict(undefined)
@@ -483,7 +483,12 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
   }, [notes, query, searchResults, scope, tag])
 
   const noteListRef = useRef<HTMLDivElement>(null)
-  useScrollMemory(noteListRef, { key: `notes:${scope}:${tag ?? ''}`, ready: loaded })
+  useScrollMemory(noteListRef, { key: `notes:${scope}:${tag ?? ''}:${query}`, ready: loaded })
+  const docScrollRef = useRef<HTMLDivElement>(null)
+  useScrollMemory(docScrollRef, {
+    key: selected === undefined ? undefined : `notes:doc:${selected}:${preview ? 'preview' : 'source'}`,
+    ready: draft !== undefined,
+  })
   const virtualizeNotes = visible.length > NOTE_LIST_VIRTUALIZE_AT
   const noteVirtualizer = useVirtualizer({
     count: visible.length,
@@ -574,9 +579,21 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
     return () => { clearTimeout(timer) }
   }, [draft, saved, conflict, persist])
 
+  // Leaving the area (including the platform sidebar, which cannot consult the
+  // page guard) must not discard the debounce window: the cleanup runs before
+  // the component is gone, and the host call continues on its own.
+  const persistRef = useRef(persist)
+  persistRef.current = persist
+  const dirtyRef = useRef(false)
+  dirtyRef.current = dirty
+  useEffect(() => () => {
+    if (dirtyRef.current) void persistRef.current()
+  }, [])
+
   useEffect(() => {
     const target = route?.record
     if (route?.appId !== 'notes' || target?.kind !== 'note') return
+    navigation?.consumeRoute()
     void (async () => {
       // A navigation from another page is also a leave of the current draft.
       if (!(await persist())) return
@@ -589,7 +606,7 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
       setSelected(target.id)
       setDetailOpen(true)
     })()
-  }, [persist, route])
+  }, [route])
 
   const selectNote = useCallback(async (id: string) => {
     // Switching away is a leave: if the current draft cannot be saved, keep the
@@ -1050,7 +1067,7 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
                     {deleted
                       ? null
                       : <button type="button" className={css.iconButton} onClick={() => { void summarize() }} disabled={running || dirty || summarizing} data-notes-summarize>{summarizing ? t('view.summarizing') : t('view.summarize')}</button>}
-                    <button type="button" className={css.iconButton} onClick={() => { newNoteIdRef.current = undefined; focusNewId.current = undefined; setPreview(value => !value) }} data-notes-toggle-mode>{preview ? t('view.edit') : t('view.preview')}</button>
+                    <button type="button" className={css.iconButton} onClick={() => { newNoteIdRef.current = undefined; focusNewId.current = undefined; setPreview(!preview) }} data-notes-toggle-mode>{preview ? t('view.edit') : t('view.preview')}</button>
                     {deleted
                       ? null
                       : (
@@ -1116,7 +1133,7 @@ export function NotesView({ call, running, onChanged, pageContext, drafts, regis
                   </section>
                 )}
                 {shareError === undefined ? null : <div className={css.inlineError} role="alert" data-notes-share-error>{shareError}</div>}
-                <div className={css.docScroll}>
+                <div className={css.docScroll} ref={docScrollRef}>
                   {preview
                     ? (
                       <article className={css.doc} data-notes-preview>

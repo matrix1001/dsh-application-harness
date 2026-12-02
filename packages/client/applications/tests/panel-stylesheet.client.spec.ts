@@ -85,7 +85,7 @@ describe('the management page (the new geometry)', () => {
     expect(value(wide.area, 'manageTabs', 'flex')).toBe('none')
     expect(value(wide.area, 'manageTabs', 'flex-wrap')).toBe('wrap')
     expect(value(wide.area, 'manageBody', 'overflow')).toBe('auto')
-    expect(value(wide.area, 'manageListPane', 'flex')).toBe('0 0 280px')
+    expect(value(wide.area, 'manageListPane', 'flex')).toBe('0 0 320px')
   })
 
   it('turns the persistent list and the detail into two pages on a narrow area', () => {

@@ -227,10 +227,12 @@
 .readerMeta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--app-space-inline, 6px); }
 .tools { display: contents; }
 
+.readerBody { display: flex; flex-direction: column; width: 100%; max-width: var(--app-content-width-reading, 720px); margin-inline: auto; }
+
 .actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--app-space-group, 8px); margin: var(--app-space-group, 8px) 0; }
 .readingMode { display: inline-flex; align-items: center; gap: var(--app-space-tight, 4px); color: var(--app-text-muted, #86909c); font-size: var(--app-font-caption, 12px); }
 .readingMode select { height: var(--app-control-height, 32px); padding: 0 var(--app-space-inline, 6px); border: 1px solid var(--app-border, #e5e6eb); border-radius: var(--app-radius-sm, 6px); background: var(--app-panel, #fff); color: var(--app-text-2, #4e5969); font: inherit; font-size: var(--app-font-meta, 12px); }
-.content { max-width: 720px; color: var(--app-text, #1d2129); font-size: var(--app-font-body, 13px); line-height: 1.7; overflow-wrap: anywhere; }
+.content { color: var(--app-text, #1d2129); font-size: var(--app-font-body, 13px); line-height: 1.7; overflow-wrap: anywhere; }
 .content > :first-child { margin-top: 0; }
 .content > :last-child { margin-bottom: 0; }
 .content p { margin: 0 0 var(--app-space-block, 12px); line-height: 1.7; }

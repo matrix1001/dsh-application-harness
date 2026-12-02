@@ -1,7 +1,7 @@
 {
   "name": "@matrix1001/dsh-application-harness-host-bridge",
   "description": "浏览器进入应用运行时的唯一门面：应用列表、可取消调用、调用历史、授权、会话外确认、停止与一条 watch 流；并持有 grants/onboarding/history 三个平台状态文件",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "engines": {
     "dsh": "0.2.3-alpha.3"
   },

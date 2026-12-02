@@ -67,6 +67,7 @@ export function confirmation(id: string): PendingConfirmation {
     caller: { kind: 'ai', sessionId: 'session-1' },
     capability: 'workbook#delete',
     reason: 'the agent wants to delete a task',
+    preview: { effect: 'write', args: '{"id":"task-1"}' },
     interaction: { kind: 'page', clientId: 'peer-1', pageId: 'page-1' },
     at: '2026-01-01T00:00:02.000Z',
   }

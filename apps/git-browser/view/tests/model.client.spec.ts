@@ -9,7 +9,6 @@ import type { CallOutcome } from '@matrix1001/dsh-application-harness-host-bridg
 import {
   commitDateLabel, diffOf, errorKindOf, failureOf, groupFiles, groupOf, logOf,
   messageOfError, parsePatch, patchStats, repoNameOf, shortHash, showOf, statusOf,
-  valueOf,
 } from '../src/client/model.ts'
 import type { StatusFile } from '../src/client/model.ts'
 
@@ -112,11 +111,6 @@ describe('diffOf, logOf and showOf', () => {
 })
 
 describe('outcome helpers', () => {
-  it('reads a success value and no value otherwise', () => {
-    expect(valueOf({ callId: 'c', status: 'success', result: 7 })).toBe(7)
-    expect(valueOf({ callId: 'c', status: 'cancelled', error: { code: 'platform.cancelled', message: 'cancelled' } })).toBeUndefined()
-  })
-
   it('reads a failure code/message, falling back for cancellation and success', () => {
     expect(failureOf({ callId: 'c', status: 'failed', error: { code: 'timeout', message: 'slow'  }}, 'fallback')).toEqual({ code: 'timeout', message: 'slow' })
     expect(failureOf({ callId: 'c', status: 'rejected', error: { code: 'denied', message: 'no'  }}, 'fallback')).toEqual({ code: 'denied', message: 'no' })

@@ -122,6 +122,7 @@ export interface ListEntriesArgs {
 /** The arguments of `listGroups`. */
 export interface ListGroupsArgs extends ListEntriesArgs {
   perGroup?: number
+  maxGroups?: number
 }
 
 /** The arguments of `markSourceRead`. */
@@ -421,7 +422,7 @@ export class InboxApp {
   }
 
   /** The shared query shape for the flat and grouped reads. */
-  private queryOf(args: ListEntriesArgs): EntryQuery {
+  private queryOf(args: ListEntriesArgs & { maxGroups?: number }): EntryQuery {
     if (args.view !== undefined && args.view !== 'inbox' && args.view !== 'saved') throw new AppError('invalid-args', 'view must be inbox or saved')
     const view: InboxView = args.view === 'saved' ? 'saved' : 'inbox'
     const kind = args.kind === undefined ? undefined : assertEntryKind(args.kind)
@@ -436,6 +437,7 @@ export class InboxApp {
       ...(search === undefined || search === '' ? {} : { search }),
       ...(args.offset === undefined ? {} : { offset: args.offset }),
       ...(args.limit === undefined ? {} : { limit: args.limit }),
+      ...(args.maxGroups === undefined ? {} : { maxGroups: args.maxGroups }),
     }
   }
 
@@ -666,6 +668,7 @@ export class InboxApp {
       summary,
       content,
       fetchedAt: now,
+      createdAt: now,
       contentHash: hashText(`${title}\n${summary}\n${content}`),
       favorite: false,
     }
@@ -892,22 +895,28 @@ export class InboxApp {
   private async runRefresh(targets: readonly Source[], ctx: TaskContext): Promise<JsonValue> {
     const options = this.pullOptions(ctx.capabilities, ctx.signal)
     const summary: RefreshSummary = { sources: targets.length, added: 0, updated: 0, failed: 0, removed: 0 }
-    for (const source of targets) {
-      if (ctx.signal.aborted) throw abortError()
-      ctx.reportProgress(`正在检查 ${source.name}`, { sourceId: source.id })
-      try {
-        const pull: PullResult = await this.flight.run(source.id, async () => await pullSource(source, options))
-        const counts = await this.applyPull(source.id, pull)
-        summary.added += counts.added
-        summary.updated += counts.updated
-        // Announce the entries this pull created, after their durable write. The
-        // event carries references only; the subscriber re-reads the inbox.
-        if (counts.created.length > 0) this.publishCreated(ctx, counts.created)
-      } catch (error) {
+    const created: Entry[] = []
+    try {
+      for (const source of targets) {
         if (ctx.signal.aborted) throw abortError()
-        summary.failed += 1
-        await this.recordFailure(source.id, reasonOf(error))
+        ctx.reportProgress(`正在检查 ${source.name}`, { sourceId: source.id })
+        try {
+          const pull: PullResult = await this.flight.run(source.id, async () => await pullSource(source, options))
+          const counts = await this.applyPull(source.id, pull)
+          summary.added += counts.added
+          summary.updated += counts.updated
+          created.push(...counts.created)
+        } catch (error) {
+          if (ctx.signal.aborted) throw abortError()
+          summary.failed += 1
+          await this.recordFailure(source.id, reasonOf(error))
+        }
       }
+    } finally {
+      // One refresh is one notice: a multi-source refresh must not make every
+      // subscriber re-read once per source. Publishing in `finally` keeps the
+      // entries already written when a cancellation interrupts the next source.
+      if (created.length > 0) this.publishCreated(ctx, created)
     }
     summary.removed = await this.prune()
     ctx.notifyChanged()
@@ -1087,6 +1096,7 @@ export function inboxDeclaration(app: InboxApp): AppDeclaration {
         kind: str('Filter by entry kind: github, rss or manual'),
         search: str('Search title, summary, body and source name'),
         perGroup: int('Entries per group (3 by default, at most 10)'),
+        maxGroups: int('The most source groups to return (the total group count stays complete)'),
       }, (args: ListGroupsArgs) => app.listGroups(args)) as never,
       getEntry: read('Read one entry with its full body', { id: str('Entry id', true) }, (args: { id: string }) => app.getEntry(args)) as never,
       markRead: write('Mark entries read or unread', { ids: strList('Entry ids'), read: bool('True to mark read, false to mark unread') }, 'open', (args: MarkArgs & { read: boolean }) => app.markRead(args)) as never,

@@ -79,12 +79,13 @@ describe('out-of-session confirmation', () => {
     const { bridge } = await host([secretApp()])
     expect(await bridge.ask({
       caller: { kind: 'background', appId: 'worker' }, interaction: { kind: 'none' },
-      capability: 'secret-app#secret', reason: 'background', signal: new AbortController().signal,
+      capability: 'secret-app#secret', reason: 'background', preview: { effect: 'write', args: '{}' }, signal: new AbortController().signal,
     })).toBe('unavailable')
     const controller = new AbortController()
     controller.abort()
     expect(await bridge.ask({
-      caller: { kind: 'ai' }, interaction: page, capability: 'secret-app#secret', reason: 'cancelled', signal: controller.signal,
+      caller: { kind: 'ai' }, interaction: page, capability: 'secret-app#secret', reason: 'cancelled',
+      preview: { effect: 'write', args: '{}' }, signal: controller.signal,
     })).toBe('cancelled')
   })
 

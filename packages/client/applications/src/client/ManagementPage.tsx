@@ -50,7 +50,7 @@ import css from './ApplicationsArea.module.css'
 import listCss from './ApplicationsLists.module.css'
 
 /** The four management areas, in render order (settings is dropped when the application has none). */
-export const MANAGE_AREAS: readonly { readonly key: ManageTab; readonly label: ApplicationsKey }[] = [
+const MANAGE_AREAS: readonly { readonly key: ManageTab; readonly label: ApplicationsKey }[] = [
   { key: 'status', label: 'area.status' },
   { key: 'permissions', label: 'area.permissions' },
   { key: 'data', label: 'area.data' },
@@ -58,7 +58,7 @@ export const MANAGE_AREAS: readonly { readonly key: ManageTab; readonly label: A
 ]
 
 /** The areas one application actually has (settings only when it registers any). */
-export function areasOf(view: ApplicationView | undefined): readonly ManageTab[] {
+function areasOf(view: ApplicationView | undefined): readonly ManageTab[] {
   return MANAGE_AREAS.filter(area => area.key !== 'settings' || hasSettings(view)).map(area => area.key)
 }
 
@@ -1115,6 +1115,7 @@ function DelegationsTab(props: ManagementPageProps & { readonly app: AppInfo }):
   const [failed, setFailed] = useState(false)
   const [busyId, setBusyId] = useState<string>()
   const [error, setError] = useState<string>()
+  const debounce = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const load = (): void => {
     setFailed(false)
     void delegations(app.id).then((value) => {
@@ -1122,13 +1123,25 @@ function DelegationsTab(props: ManagementPageProps & { readonly app: AppInfo }):
       setLoaded(true)
     }).catch(() => { setFailed(true); setLoaded(true) })
   }
+  const loadRef = useRef(load)
+  loadRef.current = load
+  const scheduleReload = useCallback(() => {
+    clearTimeout(debounce.current)
+    debounce.current = setTimeout(() => { loadRef.current() }, 200)
+  }, [])
   useEffect(() => {
     setLoaded(false)
     load()
     // The application identity is the load key; a newer read supersedes the old list.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the read is keyed by the app alone
   }, [app.id])
-  useEffect(() => props.subscribeChanges?.(app.id, load), [app.id, props.subscribeChanges])
+  useEffect(() => {
+    const off = props.subscribeChanges?.(app.id, scheduleReload)
+    return () => {
+      off?.()
+      clearTimeout(debounce.current)
+    }
+  }, [app.id, props.subscribeChanges, scheduleReload])
   const act = (id: string, action: () => Promise<unknown>): void => {
     setBusyId(id)
     setError(undefined)
@@ -1211,6 +1224,9 @@ function TasksTab({ state, app, viewProps, loadTasks, t }: {
 }): ReactNode {
   const calls = state.runningCalls.filter(call => call.appId === app.id)
   const tasks = state.tasks.filter(task => task.appId === app.id)
+  const [visibleTasks, setVisibleTasks] = useState(50)
+  useEffect(() => { setVisibleTasks(50) }, [app.id])
+  const shownTasks = tasks.slice(0, visibleTasks)
   const notices = state.progress.filter(notice => notice.appId === app.id).slice(0, 5)
   const outcome = state.outcomes.get(app.id)
   const code = outcome !== undefined && 'code' in outcome ? outcome.code : undefined
@@ -1228,7 +1244,7 @@ function TasksTab({ state, app, viewProps, loadTasks, t }: {
         ? (state.tasksLoaded && !state.tasksFailed ? <p className={css.caption} data-manage-background-tasks-empty>{t('tasks.none')}</p> : null)
         : (
           <ul className={listCss.records}>
-            {tasks.map(task => (
+            {shownTasks.map(task => (
               <li key={task.taskId} className={listCss.record} data-manage-background-task={task.taskId}>
                 <p className={listCss.recordMessage}>{task.title} <code>{task.kind}</code></p>
                 <p className={css.caption}>{taskStateLabel(t, task.state)}{task.progress === undefined ? '' : ` · ${task.progress.message}`}</p>
@@ -1239,6 +1255,16 @@ function TasksTab({ state, app, viewProps, loadTasks, t }: {
             ))}
           </ul>
         )}
+      {tasks.length > shownTasks.length ? (
+        <button
+          type="button"
+          className={css.debugToggle}
+          data-manage-background-task-more
+          onClick={() => { setVisibleTasks(value => value + 50) }}
+        >
+          {t('tasks.showMore', { count: String(tasks.length - shownTasks.length) })}
+        </button>
+      ) : null}
       <p className={listCss.sectionTitle}>{t('tasks.title')}</p>
       {calls.length === 0
         ? <p className={css.caption} data-manage-tasks-empty>{t('tasks.empty')}</p>

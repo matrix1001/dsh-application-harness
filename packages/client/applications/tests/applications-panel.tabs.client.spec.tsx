@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, fireEvent, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { useEffect } from 'react'
 import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { AppInfo } from '@matrix1001/dsh-application-harness-host-bridge/client'
 import { APPLICATION_PANEL_KEY } from '../src/client/panel-key.ts'
@@ -282,7 +283,23 @@ describe('plugin bindings', () => {
     renderPanel(harness)
     await settle()
     fireEvent.click(inDocument('[data-app-back]'))
-    expect(harness.selectPanel).toHaveBeenCalledWith(null)
+    await waitFor(() => { expect(harness.selectPanel).toHaveBeenCalledWith(null) })
+    await harness.runtime.dispose()
+  })
+
+  it('asks the page leave guard before the header returns to the conversation', async () => {
+    const harness = await mountPanel()
+    register(harness, 'workbook', {
+      Component: (props) => {
+        useEffect(() => props.registerLeaveGuard?.(() => false), [])
+        return <p data-testid="guarded-page">guarded</p>
+      },
+    })
+    renderPanel(harness)
+    await settle()
+    fireEvent.click(inDocument('[data-app-back]'))
+    await settle()
+    expect(harness.selectPanel).not.toHaveBeenCalled()
     await harness.runtime.dispose()
   })
 
@@ -324,7 +341,7 @@ describe('plugin bindings', () => {
     expect(panel.view.getByTestId('jump-page')).toBeDefined()
     expect(inDocument('[data-app-back]').getAttribute('aria-label')).toBe('Back to the conversation')
     fireEvent.click(inDocument('[data-app-back]'))
-    expect(harness.selectPanel).toHaveBeenCalledWith(null)
+    await waitFor(() => { expect(harness.selectPanel).toHaveBeenCalledWith(null) })
     await harness.runtime.dispose()
   })
 

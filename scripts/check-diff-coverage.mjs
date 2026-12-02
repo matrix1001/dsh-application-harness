@@ -4,7 +4,7 @@
  *
  * Whole-tree percentages hide the case this gate exists for — a brand-new file
  * that no test imports, drowned by a 99% repository average. Coverage is
- * measured against the lines in `git diff <base>...HEAD`, so a change pays only
+ * measured against the lines in `git diff <base> HEAD` (two dots), so a change pays only
  * for what it touches:
  *
  * - instrumented locations that START on an added line are counted;
@@ -18,8 +18,16 @@
  * tree-to-tree diff (everything that differs from the release) is the honest
  * "new code" question.
  *
+ * Per file, a change that touches many locations must not be flattened by an
+ * unrelated file at 100%: once a file has {@link PER_FILE_MIN_LOCATIONS}
+ * changed locations, it must clear {@link PER_FILE_THRESHOLD} on its own.
+ *
+ * The committed diff is the default: a dirty worktree stops the run instead of
+ * judging a tree the CI will never see. `--worktree` judges the working tree
+ * (tracked changes only; `git add -N` an untracked file to include it).
+ *
  * Usage: node scripts/check-diff-coverage.mjs [--base <ref>] [--coverage <dir>]
- *                                             [--threshold <pct>]
+ *                                             [--threshold <pct>] [--worktree]
  * @module scripts/check-diff-coverage
  */
 
@@ -29,6 +37,23 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+
+/** Changed locations a file needs before the per-file floor applies. */
+export const PER_FILE_MIN_LOCATIONS = 5
+
+/** The floor a file must clear once it has enough changed locations. */
+export const PER_FILE_THRESHOLD = 60
+
+/**
+ * Why a dirty worktree blocks the committed diff, or `undefined` when clean.
+ * @param {string} status - `git status --porcelain` output.
+ * @returns {string | undefined} the refusal message.
+ */
+export function dirtyTreeHint(status) {
+  const dirty = status.split('\n').filter(line => line.trim() !== '')
+  if (dirty.length === 0) return undefined
+  return `working tree has ${dirty.length} uncommitted path(s); commit them, or pass --worktree to judge the working tree`
+}
 
 /**
  * Parse `git diff -U0` output into added line numbers per file.
@@ -93,10 +118,12 @@ export function countLocations(entry, lines) {
  * @param {Record<string, object>} report - istanbul file map (absolute paths).
  * @param {Map<string, Set<number>>} files - changed files (root-relative).
  * @param {string} root - the repo root.
- * @param {number} threshold - the required percentage.
+ * @param {number} threshold - the required aggregate percentage.
+ * @param {number} perFileThreshold - the floor for a file with enough changed locations.
+ * @param {number} perFileMinLocations - how many changed locations trigger that floor.
  * @returns {{ problems: string[], covered: number, total: number, files: { file: string, covered: number, total: number }[] }} the verdict.
  */
-export function judgeDiff(report, files, root = ROOT, threshold = 90) {
+export function judgeDiff(report, files, root = ROOT, threshold = 90, perFileThreshold = PER_FILE_THRESHOLD, perFileMinLocations = PER_FILE_MIN_LOCATIONS) {
   const byRelative = new Map()
   for (const [file, entry] of Object.entries(report)) byRelative.set(relative(root, file).split('\\').join('/'), entry)
   const problems = []
@@ -112,6 +139,10 @@ export function judgeDiff(report, files, root = ROOT, threshold = 90) {
     covered += counts.covered
     total += counts.total
     if (counts.covered === 0) problems.push(`${file}: ${counts.total} changed location(s), none covered`)
+    else if (counts.total >= perFileMinLocations) {
+      const filePct = (counts.covered / counts.total) * 100
+      if (filePct < perFileThreshold) problems.push(`${file}: ${filePct.toFixed(2)}% of ${counts.total} changed location(s) < ${perFileThreshold}%`)
+    }
   }
   const pct = total === 0 ? 100 : (covered / total) * 100
   if (total > 0 && pct < threshold) problems.push(`changed lines: ${pct.toFixed(2)}% < ${threshold}% (${covered}/${total})`)
@@ -127,9 +158,26 @@ function main() {
   const base = valueOf('--base', process.env.DIFF_BASE ?? 'origin/master')
   const dir = resolve(valueOf('--coverage', join(ROOT, 'coverage')))
   const threshold = Number(valueOf('--threshold', '90'))
+  const worktree = args.includes('--worktree')
+  if (!worktree) {
+    let status = ''
+    try {
+      status = execFileSync('git', ['status', '--porcelain'], {
+        cwd: ROOT, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_COUNT: '0' },
+      })
+    } catch {
+      // The diff below reports an unusable repository; a probe failure is not a verdict here.
+    }
+    const hint = dirtyTreeHint(status)
+    if (hint !== undefined) {
+      console.error(`diff-coverage: ${hint}`)
+      process.exit(1)
+    }
+  }
+  const diffArgs = ['diff', '-U0', '--no-color', base, ...(worktree ? [] : ['HEAD']), '--', '.']
   let diff
   try {
-    diff = execFileSync('git', ['diff', '-U0', '--no-color', base, 'HEAD', '--', '.'], {
+    diff = execFileSync('git', diffArgs, {
       cwd: ROOT, encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, env: { ...process.env, GIT_CONFIG_COUNT: '0' },
     })
   } catch (error) {
@@ -151,7 +199,7 @@ function main() {
     return
   }
   const pct = ((covered / total) * 100).toFixed(2)
-  console.log(`diff-coverage: ${files.size} changed file(s) against ${base} — ${covered}/${total} changed location(s) covered (${pct}%, threshold ${threshold}%)`)
+  console.log(`diff-coverage: ${files.size} changed file(s) against ${base}${worktree ? ' (working tree)' : ''} — ${covered}/${total} changed location(s) covered (${pct}%, threshold ${threshold}%)`)
   const worst = perFile.filter(entry => entry.covered / entry.total < threshold).sort((left, right) => left.covered / left.total - right.covered / right.total).slice(0, 10)
   for (const entry of worst) console.log(`  ${entry.file}: ${entry.covered}/${entry.total}`)
   if (problems.length === 0) {

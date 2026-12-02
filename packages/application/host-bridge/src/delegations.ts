@@ -31,25 +31,25 @@ import type { ContextSnapshotSection, UserMessage } from '@deepseek-ai/dsh-llm'
 import { AppError } from '@matrix1001/dsh-application-harness-runtime'
 import type { AppDelegation, DelegationCreateInput, DelegationPort } from '@matrix1001/dsh-application-harness-runtime'
 import type { DelegationInfo, DelegationOutcome, DelegationReport } from './types.ts'
-import { readVersionedJson, writeVersionedJson } from './platform-files.ts'
+import { isPlainRecord, readVersionedJson, writeVersionedJson } from './platform-files.ts'
 
 /** The record schema version this build writes. */
 export const DELEGATIONS_SCHEMA_VERSION = 1
 
 /** Longest accepted title. */
-export const MAX_DELEGATION_TITLE = 200
+const MAX_DELEGATION_TITLE = 200
 /** Longest accepted application instructions (also the platform's send snapshot bound). */
-export const MAX_DELEGATION_INSTRUCTIONS = 8_000
+const MAX_DELEGATION_INSTRUCTIONS = 8_000
 /** Longest accepted user supplement. */
 export const MAX_DELEGATION_SUPPLEMENT = 4_000
 /** Longest report summary. */
-export const MAX_REPORT_SUMMARY = 4_000
+const MAX_REPORT_SUMMARY = 4_000
 /** Longest blocker question. */
-export const MAX_REPORT_QUESTION = 2_000
+const MAX_REPORT_QUESTION = 2_000
 /** Largest accepted report `details` payload, in JSON characters. */
 export const MAX_REPORT_DETAILS_CHARS = 16 * 1024
 /** Ended records kept per application; a new terminated record evicts the oldest. */
-export const MAX_ENDED_DELEGATIONS_PER_APP = 200
+const MAX_ENDED_DELEGATIONS_PER_APP = 200
 
 /** One execution report as the platform accepts it (untrusted model output). */
 export interface DelegationReportInput {
@@ -95,11 +95,6 @@ interface Mutation<T> {
   readonly changed: readonly string[]
 }
 
-/** Whether a value is a plain (non-array) record. */
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
 /** Validate one bounded, non-empty string field. */
 function boundedText(value: unknown, label: string, max: number): string {
   if (typeof value !== 'string') throw new AppError('delegation-invalid', `${label} must be a string`)
@@ -111,7 +106,7 @@ function boundedText(value: unknown, label: string, max: number): string {
 
 /** Validate one execution report envelope; unknown fields are not carried through. */
 export function normalizeReport(input: unknown): DelegationReport {
-  if (!isRecord(input)) throw new AppError('delegation-report-invalid', 'a delegation report must be an object')
+  if (!isPlainRecord(input)) throw new AppError('delegation-report-invalid', 'a delegation report must be an object')
   const outcome = input.outcome
   if (outcome !== 'completed' && outcome !== 'blocked' && outcome !== 'failed') {
     throw new AppError('delegation-report-invalid', 'the report outcome must be completed, blocked or failed')
@@ -146,7 +141,7 @@ export function normalizeReport(input: unknown): DelegationReport {
 }
 
 /** The application-facing projection: no Session handle, no transcript. */
-export function toAppDelegation(record: DelegationInfo): AppDelegation {
+function toAppDelegation(record: DelegationInfo): AppDelegation {
   return {
     id: record.id,
     appId: record.appId,
@@ -519,7 +514,7 @@ function parseDocument(body: Record<string, unknown>): DelegationsDocument {
   const delegations: DelegationInfo[] = []
   const seen = new Set<string>()
   for (const raw of rows) {
-    if (!isRecord(raw)) throw new Error('every application delegation record must be an object')
+    if (!isPlainRecord(raw)) throw new Error('every application delegation record must be an object')
     const id = raw.id
     const appId = raw.appId
     const title = raw.title

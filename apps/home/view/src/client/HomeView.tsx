@@ -4,7 +4,7 @@ import type { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ApplicationViewProps } from '@matrix1001/dsh-application-harness-client-applications/client'
 import type { CallOutcome } from '@matrix1001/dsh-application-harness-host-bridge/client'
-import { NoticeLayer, outcomeFailure, outcomeValue, useConfirm, useNotice, usePendingCalls, useViewportReport, type FailureKind } from '@matrix1001/dsh-application-harness-client-chrome'
+import { NoticeLayer, outcomeFailure, outcomeValue, useConfirm, useNotice, usePendingCalls, useUiChoice, useViewportReport, type FailureKind } from '@matrix1001/dsh-application-harness-client-chrome'
 import { NS } from './locales.ts'
 import css from './HomeView.module.css'
 
@@ -39,6 +39,12 @@ interface ChangeItem {
   readonly title: string
   readonly at: number
   readonly source?: string
+  /** Inbox only: how many entries one source pull this row stands for. */
+  readonly count?: number
+  /** Inbox only: how many matching entries the source holds in total. */
+  readonly sourceTotal?: number
+  /** Inbox only: whether the source list was truncated before this row was built. */
+  readonly more?: boolean
   readonly dueDate?: string
   readonly priority?: 1 | 2 | 3
   readonly tags?: readonly string[]
@@ -329,7 +335,7 @@ export function HomePage({ locale, ...props }: HomePageProps): ReactElement {
  * cards. The cards and the feed are read on demand; the briefing is generated
  * only when the user asks for it.
  */
-export function HomeView({ call, cancel, onChanged, navigation, pageContext, viewport, applicationName, openManagement, t, language = 'zh' }: HomeViewProps & { language?: string }): ReactElement {
+export function HomeView({ call, cancel, onChanged, navigation, pageContext, ui, viewport, applicationName, openManagement, t, language = 'zh' }: HomeViewProps & { language?: string }): ReactElement {
   const [overview, setOverview] = useState<Overview>()
   const [readFailure, setReadFailure] = useState<Failure>()
   const [overviewFailure, setOverviewFailure] = useState<Failure>()
@@ -339,7 +345,7 @@ export function HomeView({ call, cancel, onChanged, navigation, pageContext, vie
   const [briefing, setBriefing] = useState<Briefing>()
   const [briefingFailure, setBriefingFailure] = useState<Failure>()
   const [generating, setGenerating] = useState(false)
-  const [filter, setFilter] = useState<ChangeFilter>('all')
+  const [filter, setFilter] = useUiChoice<ChangeFilter>(ui, 'filter', ['all', 'inbox', 'todo', 'notes'], 'all')
   const [clearing, setClearing] = useState(false)
   const [clearError, setClearError] = useState<string>()
   const { notice, notify } = useNotice()
@@ -398,7 +404,19 @@ export function HomeView({ call, cancel, onChanged, navigation, pageContext, vie
   }, [call])
 
   useEffect(() => { void load() }, [load])
-  useEffect(() => onChanged(() => { void load() }), [load, onChanged])
+  const reloadTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => {
+    const off = onChanged(() => {
+      clearTimeout(reloadTimer.current)
+      // A busy source pull publishes one event per source; coalesce the burst
+      // into one overview read instead of one full peer fan-out per event.
+      reloadTimer.current = setTimeout(() => { void load() }, 200)
+    })
+    return () => {
+      off()
+      clearTimeout(reloadTimer.current)
+    }
+  }, [load, onChanged])
   const retry = useCallback((): void => { void load() }, [load])
 
   const generateBriefing = useCallback(async (refresh = false): Promise<void> => {
@@ -730,6 +748,9 @@ export function HomeView({ call, cancel, onChanged, navigation, pageContext, vie
                       {visibleChanges.map(item => {
                         const meta = joinMeta([
                           item.source,
+                          item.count === undefined || item.count <= 1 || item.more === true ? undefined : t('view.changeBatch', { count: String(item.count) }),
+                          item.more === true ? t('view.changeBatchMore', { count: String(item.count ?? 1) }) : undefined,
+                          item.sourceTotal === undefined || item.sourceTotal <= (item.count ?? 1) ? undefined : t('view.changeSourceTotal', { total: String(item.sourceTotal) }),
                           item.dueDate === undefined ? undefined : dueLabel(item.dueDate, today, language, t),
                           item.priority === undefined ? undefined : t('view.priorityShort', { priority: String(item.priority) }),
                           item.tags === undefined || item.tags.length === 0 ? undefined : item.tags.slice(0, 3).map(tag => `#${tag}`).join(' '),

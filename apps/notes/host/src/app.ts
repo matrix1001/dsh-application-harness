@@ -899,7 +899,7 @@ export function NotesDeclaration(repository: NotesRepository): AppDeclaration {
     id: 'notes',
     name: '笔记',
     description: '资料、标签、来源与附件。',
-    version: '0.1.2',
+    version: '0.1.3-dev.0',
     generation: 2,
     data: { kind: 'unified', namespace: 'notes', schemaVersion: SCHEMA_VERSION },
     capabilities: ['storage', 'model'],

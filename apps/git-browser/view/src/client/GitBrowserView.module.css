@@ -456,7 +456,7 @@
   right: 0;
   bottom: 0;
   z-index: 10;
-  width: min(720px, 100%);
+  width: min(var(--app-content-width-centered, 1040px), 100%);
   border-left: 1px solid var(--app-border, #e5e6eb);
   box-shadow: -8px 0 24px rgb(0 0 0 / 8%);
 }
@@ -482,7 +482,7 @@
 
 /* ── file diff ──────────────────────────────────────────────────────────── */
 
-.diff { max-width: 1040px; margin: 0 auto; padding: 20px 24px 40px; }
+.diff { max-width: var(--app-content-width-centered, 1040px); margin: 0 auto; padding: 20px 24px 40px; }
 
 .diffHead {
   display: flex;
@@ -560,7 +560,7 @@
 
 /* ── commit detail ──────────────────────────────────────────────────────── */
 
-.commitDetail { max-width: 1040px; margin: 0 auto; padding: 20px 24px 40px; }
+.commitDetail { max-width: var(--app-content-width-centered, 1040px); margin: 0 auto; padding: 20px 24px 40px; }
 
 .commitTitle {
   margin: 0 0 6px;

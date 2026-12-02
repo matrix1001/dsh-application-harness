@@ -89,13 +89,6 @@ describe('appendRotated', () => {
     expect(reports.join('\n')).toContain('rotated out 1 record(s)')
   })
 
-  it('truncates instead of keeping a generation when generations is one', async () => {
-    const path = join(temp(), 'records.jsonl')
-    await appendRotated(path, 'one\n', 3, { generations: 1 })
-    await appendRotated(path, 'two\n', 3, { generations: 1 })
-    expect(readFileSync(path, 'utf8')).toBe('two\n')
-  })
-
   it('uses the default report label when none is supplied', async () => {
     const path = join(temp(), 'records.jsonl')
     const reports: string[] = []

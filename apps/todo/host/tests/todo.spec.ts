@@ -105,7 +105,7 @@ describe('todo application', () => {
       id: 'todo',
       name: '待办',
       description: '待办、截止日与优先级。',
-      version: '0.1.2',
+      version: '0.1.3-dev.0',
       generation: 2,
       data: { kind: 'unified', namespace: 'todo', schemaVersion: 1 },
       capabilities: ['storage', 'delegate'],

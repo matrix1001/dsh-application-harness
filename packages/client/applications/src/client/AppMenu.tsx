@@ -20,7 +20,7 @@ import { displayName, statusView } from './model.ts'
 import css from './ApplicationsArea.module.css'
 
 /** The panel's stable DOM id (the trigger's aria-controls). */
-export const APP_MENU_PANEL_ID = 'app-nav-apps-panel'
+const APP_MENU_PANEL_ID = 'app-nav-apps-panel'
 
 /** What the application list renders from and the actions it offers. */
 export interface AppMenuProps {

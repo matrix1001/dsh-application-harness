@@ -59,8 +59,14 @@ jobs:
 
       - name: Read and verify the release notes from the tag
         run: |
-          git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > release-notes.md
-          node scripts/verify-release-notes.mjs --version "${GITHUB_REF_NAME#v}" release-notes.md
+          # actions/checkout materializes a lightweight local tag for a tag
+          # event, so %(contents) is empty until the annotated tag object is
+          # fetched explicitly.
+          git fetch --force --no-tags origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          # Keep it out of the checkout: the release gate judges a clean tree,
+          # and an untracked notes file in the repo root reads as uncommitted work.
+          git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release-notes.md"
+          node scripts/verify-release-notes.mjs --version "${GITHUB_REF_NAME#v}" "$RUNNER_TEMP/release-notes.md"
 
       - name: Release check (npm line, no platform checkout)
         run: pnpm run release:check
@@ -85,7 +91,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          body_path: release-notes.md
+          body_path: ${{ runner.temp }}/release-notes.md
           generate_release_notes: false
           files: |
             dist/matrix1001-dsh-application-harness-*.tgz

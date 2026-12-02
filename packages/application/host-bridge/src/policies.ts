@@ -14,7 +14,7 @@ import type { OperationPolicyEntry, PolicyStorePort } from '@matrix1001/dsh-appl
 import { isPlainRecord, readVersionedJson, writeVersionedJson } from './platform-files.ts'
 
 /** The schema version of the stored table. */
-export const POLICY_TABLE_VERSION = 1
+const POLICY_TABLE_VERSION = 1
 
 /** File-backed policy table. */
 export class PolicyFileStore implements PolicyStorePort {

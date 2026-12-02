@@ -1,6 +1,7 @@
 {
   "meta": {
-    "title": "application-harness",
-    "description": "Application runtime, pages, permissions and agent tools for DeepSeek Harness."
+    "title": "Application Harness",
+    "description": "Application runtime, pages, permissions and agent tools for DeepSeek Harness.",
+    "detail": "docs/DETAIL.md"
   }
 }

@@ -1,7 +1,7 @@
 {
   "name": "@matrix1001/dsh-application-harness-runtime",
   "description": "Application runtime: declaration-based registration, one call path (identity, checks, permission, confirmation), app lifecycle, change notices and basic history",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "engines": {
     "dsh": "0.2.3-alpha.3"
   },

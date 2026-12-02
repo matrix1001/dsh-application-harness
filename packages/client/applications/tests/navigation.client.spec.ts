@@ -87,6 +87,28 @@ describe('app navigation', () => {
     expect(f.selected).toEqual(['notes'])
   })
 
+  it('consumes a route once without losing the back destination', async () => {
+    const f = fakeHost({ appId: 'tasks' })
+    const navigation = createAppNavigation(f.host)
+    navigation.open({ appId: 'notes', record: { appId: 'notes', kind: 'note', id: 'n1' } })
+    await tick()
+    expect(navigation.state.getSnapshot().route).toBeDefined()
+    navigation.consumeRoute()
+    expect(navigation.state.getSnapshot()).toEqual({ canBack: true, backAppId: 'tasks' })
+    // A second consume is a no-op, not a state change.
+    navigation.consumeRoute()
+    expect(navigation.state.getSnapshot()).toEqual({ canBack: true, backAppId: 'tasks' })
+  })
+
+  it('answers canLeaveCurrent from the active page guard', async () => {
+    const f = fakeHost({ appId: 'tasks' })
+    const navigation = createAppNavigation(f.host)
+    navigation.registerGuard('tasks', () => false)
+    expect(await navigation.canLeaveCurrent()).toBe(false)
+    navigation.registerGuard('tasks', () => true)
+    expect(await navigation.canLeaveCurrent()).toBe(true)
+  })
+
   it('caps the remembered origins', async () => {
     const f = fakeHost({ appId: 'a' })
     const navigation = createAppNavigation(f.host)

@@ -209,6 +209,7 @@ describe('home overview', () => {
     expect(overview.inbox).toMatchObject({ available: true, unseen: 2, unread: 3, needRead: 2, saved: 1 })
     expect(overview.inbox.recent?.map(entry => entry.title)).toEqual(['Entry one', 'Entry two'])
     expect(overview.inbox.recent?.[0]?.source).toBe('Source A')
+    expect(overview.inbox.recent?.[0]?.needRead).toBe(true)
     expect(overview.todo).toMatchObject({ available: true, open: 3, today: 1, overdue: 1 })
     expect(overview.todo.recent?.map(task => task.title)).toEqual(['Overdue', 'Due today', 'Someday'])
     expect(overview.notes).toMatchObject({ available: true, total: 2 })
@@ -225,6 +226,91 @@ describe('home overview', () => {
       'notes:n2:updated',
       'todo:t3:updated',
     ])
+  })
+
+  it('does not tag a read entry as need-read in the inbox preview', async () => {
+    const groups = [{
+      sourceId: 's1', name: 'Source A', removed: false, enabled: true, total: 1, unread: 0, needRead: 0, latestAt: NOW - 1000, hasMore: false,
+      entries: [{ id: 'read', title: 'Read entry', fetchedAt: NOW - 1000, needRead: true, readAt: NOW - 500 }],
+    }]
+    const { runtime } = await mountHome([inboxPeer(groups), todoPeer([]).peer, notesPeer([])])
+    const overview = succeeded(await runtime.call({ kind: 'human' }, 'home', 'overview', {})).result as unknown as Overview
+    expect(overview.inbox.recent?.[0]).toMatchObject({ id: 'read', needRead: false })
+  })
+
+  it('groups a busy pull and keeps one source from taking the preview', async () => {
+    const busy = Array.from({ length: 8 }, (_, index) => ({
+      id: `b${index}`,
+      title: `Busy ${index}`,
+      fetchedAt: NOW - 1000,
+      publishedAt: NOW - 1000 - index,
+    }))
+    const groups = [
+      { sourceId: 'busy', name: 'Busy feed', removed: false, enabled: true, total: 50, unread: 8, needRead: 0, latestAt: NOW - 1000, hasMore: true, entries: busy },
+      { sourceId: 'quiet', name: 'Quiet feed', removed: false, enabled: true, total: 1, unread: 1, needRead: 0, latestAt: NOW - 2 * HOUR, hasMore: false, entries: [{ id: 'q1', title: 'Quiet one', fetchedAt: NOW - 2 * HOUR }] },
+    ]
+    const { runtime } = await mountHome([inboxPeer(groups), todoPeer([]).peer, notesPeer([])])
+    const overview = succeeded(await runtime.call({ kind: 'human' }, 'home', 'overview', {})).result as unknown as Overview
+    expect(overview.inbox.recent?.map(entry => entry.title)).toEqual(['Busy 0', 'Busy 1', 'Quiet one'])
+    const inboxChanges = overview.changes.items.filter(item => item.appId === 'inbox')
+    expect(inboxChanges).toHaveLength(2)
+    expect(inboxChanges[0]).toMatchObject({ id: 'b0', source: 'Busy feed', count: 8, sourceTotal: 50, more: true })
+    expect(inboxChanges[1]).toMatchObject({ id: 'q1', source: 'Quiet feed' })
+  })
+
+  it('caps one source at two change rows', async () => {
+    const busy = Array.from({ length: 4 }, (_, index) => ({
+      id: `b${index}`,
+      title: `Busy ${index}`,
+      fetchedAt: NOW - (index + 1) * HOUR,
+    }))
+    const groups = [{ sourceId: 'busy', name: 'Busy feed', removed: false, enabled: true, total: 4, unread: 4, needRead: 0, latestAt: NOW - HOUR, hasMore: false, entries: busy }]
+    const { runtime } = await mountHome([inboxPeer(groups), todoPeer([]).peer, notesPeer([])])
+    const overview = succeeded(await runtime.call({ kind: 'human' }, 'home', 'overview', {})).result as unknown as Overview
+    const inboxChanges = overview.changes.items.filter(item => item.appId === 'inbox')
+    expect(inboxChanges).toHaveLength(2)
+    expect(inboxChanges.map(item => item.id)).toEqual(['b0', 'b1'])
+  })
+
+  it('labels an entry whose arrival moved after its creation as updated', async () => {
+    const groups = [{
+      sourceId: 's1', name: 'Source A', removed: false, enabled: true, total: 1, unread: 1, needRead: 0,
+      latestAt: NOW - 1000, hasMore: false,
+      entries: [{ id: 'e1', title: 'Edited', createdAt: NOW - 10_000, fetchedAt: NOW - 1000 }],
+    }]
+    const { runtime } = await mountHome([inboxPeer(groups), todoPeer([]).peer, notesPeer([])])
+    const overview = succeeded(await runtime.call({ kind: 'human' }, 'home', 'overview', {})).result as unknown as Overview
+    expect(overview.changes.items.find(item => item.appId === 'inbox')).toMatchObject({ id: 'e1', kind: 'updated' })
+  })
+
+  it('treats manual links as one source for the feed quota', async () => {
+    const manual = Array.from({ length: 5 }, (_, index) => ({
+      id: `m${String(index)}`,
+      title: `Manual ${String(index)}`,
+      fetchedAt: NOW - (index + 1) * 1000,
+    }))
+    const groups = [{ removed: false, enabled: true, total: 5, unread: 5, needRead: 0, latestAt: NOW - 1000, hasMore: false, entries: manual }]
+    const { runtime } = await mountHome([inboxPeer(groups), todoPeer([]).peer, notesPeer([])])
+    const overview = succeeded(await runtime.call({ kind: 'human' }, 'home', 'overview', {})).result as unknown as Overview
+    expect(overview.changes.items.filter(item => item.appId === 'inbox')).toHaveLength(2)
+  })
+
+  it('caps the inbox contribution at five change rows', async () => {
+    const groups = Array.from({ length: 6 }, (_, index) => ({
+      sourceId: `s${String(index)}`,
+      name: `Source ${String(index)}`,
+      removed: false,
+      enabled: true,
+      total: 1,
+      unread: 1,
+      needRead: 0,
+      latestAt: NOW - index * 1000,
+      hasMore: false,
+      entries: [{ id: `e${String(index)}`, title: `Entry ${String(index)}`, fetchedAt: NOW - index * 1000 }],
+    }))
+    const { runtime } = await mountHome([inboxPeer(groups), todoPeer([]).peer, notesPeer([])])
+    const overview = succeeded(await runtime.call({ kind: 'human' }, 'home', 'overview', {})).result as unknown as Overview
+    expect(overview.changes.items.filter(item => item.appId === 'inbox')).toHaveLength(5)
   })
 
   it('honours the seen cursors and the seven-day window', async () => {
@@ -414,6 +500,24 @@ describe('home briefing', () => {
     expect(model.calls).toHaveLength(2)
   })
 
+  it('keeps the briefing material source-diverse', async () => {
+    const busy = Array.from({ length: 8 }, (_, index) => ({
+      id: `b${index}`,
+      title: `Busy ${index}`,
+      fetchedAt: NOW - 1000,
+      publishedAt: NOW - 1000 - index,
+    }))
+    const groups = [
+      { sourceId: 'busy', name: 'Busy feed', removed: false, enabled: true, total: 8, unread: 8, needRead: 0, latestAt: NOW - 1000, hasMore: true, entries: busy },
+      { sourceId: 'quiet', name: 'Quiet feed', removed: false, enabled: true, total: 1, unread: 1, needRead: 0, latestAt: NOW - 2 * HOUR, hasMore: false, entries: [{ id: 'q1', title: 'Quiet one', fetchedAt: NOW - 2 * HOUR }] },
+    ]
+    const model = fakeModel(JSON.stringify({ focus: [], reading: [], attention: [], note: '' }))
+    const { runtime } = await mountHome([inboxPeer(groups), todoPeer([]).peer, notesPeer([])], [], { model: model.port })
+    succeeded(await runtime.call({ kind: 'human' }, 'home', 'briefing', { language: 'zh' }))
+    expect(model.calls[0]?.prompt).toContain('Busy 0')
+    expect(model.calls[0]?.prompt).toContain('Quiet one')
+  })
+
   it('invalidates the cache when the underlying data changes', async () => {
     const todo = todoPeer()
     const model = fakeModel(answer)
@@ -550,6 +654,49 @@ describe('home document', () => {
     expect(changes.items.map(item => `${item.appId}:${item.id}:${item.kind}`)).toEqual(['inbox:e1:created', 'todo:t1:created', 'notes:n1:created'])
     expect(deriveWeekly([{ id: 't', title: 'T', completedAt: NOW - HOUR }], [{ id: 'n', title: 'N', tags: [], pinned: false, createdAt: NOW - HOUR }], NOW)).toEqual({ completedTasks: 1, createdNotes: 1 })
     expect(PREVIEW_LIMIT).toBe(3)
+  })
+
+  it('aggregates one source pull and caps one source at two rows', () => {
+    const pulled = deriveChanges({
+      inbox: Array.from({ length: 8 }, (_, index) => ({
+        id: `e${index}`,
+        title: `Entry ${index}`,
+        fetchedAt: NOW - HOUR,
+        publishedAt: NOW - HOUR - index,
+        sourceId: 'busy',
+        source: 'Busy feed',
+      })),
+      todo: [],
+      notes: [],
+    }, { inbox: 0, todo: 0, notes: 0 }, NOW, 0)
+    expect(pulled.items).toHaveLength(1)
+    expect(pulled.items[0]).toMatchObject({ id: 'e0', source: 'Busy feed', count: 8 })
+
+    const several = deriveChanges({
+      inbox: Array.from({ length: 4 }, (_, index) => ({
+        id: `e${index}`,
+        title: `Entry ${index}`,
+        fetchedAt: NOW - (index + 1) * HOUR,
+        sourceId: 'busy',
+        source: 'Busy feed',
+      })),
+      todo: [],
+      notes: [],
+    }, { inbox: 0, todo: 0, notes: 0 }, NOW, 0)
+    expect(several.items.map(item => item.id)).toEqual(['e0', 'e1'])
+  })
+
+  it('keeps the newest arrival when a source has only published timestamps', () => {
+    const changes = deriveChanges({
+      inbox: [
+        { id: 'older', title: 'Older', publishedAt: NOW - 2 * HOUR, source: 'S' },
+        { id: 'newer', title: 'Newer', publishedAt: NOW - HOUR, source: 'S' },
+      ],
+      todo: [],
+      notes: [],
+    }, { inbox: 0, todo: 0, notes: 0 }, NOW, 0)
+    expect(changes.items).toHaveLength(1)
+    expect(changes.items[0]).toMatchObject({ id: 'newer', at: NOW - HOUR, count: 2 })
   })
 
   it('derives changes from minimal and cursor-edge rows', () => {

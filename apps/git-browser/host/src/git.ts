@@ -97,15 +97,6 @@ export interface CommitFile {
   readonly binary: boolean
 }
 
-export interface DiffResult {
-  /** The unified patch (possibly a capped prefix when `truncated`). */
-  readonly patch: string
-  /** Whether the byte/line cap cut the patch. */
-  readonly truncated: boolean
-  /** Whether git reported a binary change. */
-  readonly binary: boolean
-}
-
 /** The `log` result. */
 export interface LogResult {
   /** Commits, newest first. */
@@ -137,14 +128,11 @@ export type NumStatEntry =
   | { readonly additions: number; readonly deletions: number; readonly binary: false }
   | { readonly additions: null; readonly deletions: null; readonly binary: true }
 
-/** The `status` record format: four header fields plus one record per changed path. */
-export const STATUS_FORMAT = '--porcelain=v2 --branch --untracked-files=all -z'
-
 /** The `log` record format: four fields joined by the unit separator. */
-export const LOG_FORMAT = '%H%x1f%an%x1f%aI%x1f%s'
+const LOG_FORMAT = '%H%x1f%an%x1f%aI%x1f%s'
 
 /** The `show -s` header format: the log fields, a record separator, then the body. */
-export const SHOW_FORMAT = '%H%x1f%an%x1f%aI%x1f%s%x1e%b'
+const SHOW_FORMAT = '%H%x1f%an%x1f%aI%x1f%s%x1e%b'
 
 /** The unmerged porcelain codes: a conflicted index reports exactly these. */
 const CONFLICT_CODES: ReadonlySet<string> = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU'])

@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { CallOutcome, JsonValue } from '@matrix1001/dsh-application-harness-host-bridge/client'
 import { GitBrowserPage, GitBrowserView, type GitBrowserViewProps } from '../src/client/GitBrowserView.tsx'
 import { zh } from '../src/client/locales.ts'
@@ -134,6 +134,16 @@ function uiStore(initial: Record<string, unknown> = {}) {
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } },
     set: (patch: Record<string, unknown>) => { state = { ...state, ...patch }; for (const listener of listeners) listener() },
   } as unknown as GitBrowserViewProps['ui']
+}
+
+function stubScrollMetrics(scrollHeight = 1000, clientHeight = 200): () => void {
+  const proto = HTMLElement.prototype as unknown as { scrollHeight?: unknown; clientHeight?: unknown }
+  Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => scrollHeight })
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => clientHeight })
+  return () => {
+    delete proto.scrollHeight
+    delete proto.clientHeight
+  }
 }
 
 function viewProps(
@@ -716,12 +726,51 @@ describe('restoring the workbench and permission copy', () => {
     expect(container.querySelector('[data-git-tab="history"]')?.getAttribute('aria-selected')).toBe('true')
   })
 
+  it('restores a history page beyond the first page with the saved commit', async () => {
+    const commits = Array.from({ length: 100 }, (_, index) => ({
+      ...COMMIT_A,
+      hash: index.toString(16).padStart(40, '0'),
+      subject: `commit ${String(index)}`,
+    }))
+    const target = commits[59]!
+    const { call, calls } = makeCall({
+      log: args => ok({ commits: commits.slice(0, Number(args.limit ?? 50)) }),
+      show: () => ok({ ...SHOW, commit: target }),
+    })
+    const ui = uiStore({ path: '/srv/repo', tab: 'history', commit: target.hash, logLimit: 100 })
+    const { container } = render(<GitBrowserView {...viewProps(call, ui)} t={t} />)
+    await waitFor(() => { expect(calls.some(entry => entry.op === 'log' && entry.args.limit === 100)).toBe(true) })
+    await waitFor(() => { expect(container.querySelector('[data-git-show-subject]')?.textContent).toBe(target.subject) })
+  })
+
   it('reopens the selected file and its staged side from the UI state', async () => {
     const ui = uiStore({ path: '/srv/repo', tab: 'worktree', file: 'a.txt', side: 'staged' })
     const { call, calls } = makeCall()
     const { container } = render(<GitBrowserView {...viewProps(call, ui)} t={t} />)
     await waitFor(() => { expect(container.querySelector('[data-git-diff-title]')?.textContent).toBe('a.txt') })
     expect(calls.some(entry => entry.op === 'diff' && entry.args.file === 'a.txt' && entry.args.staged === true)).toBe(true)
+  })
+
+  it('restores the worktree list scroll after a remount', async () => {
+    const restore = stubScrollMetrics()
+    try {
+      const ui = uiStore({ path: '/srv/repo', tab: 'worktree' })
+      const backend = makeCall()
+      const first = render(<GitBrowserView {...viewProps(backend.call, ui)} t={t} />)
+      await waitFor(() => { expect(first.container.querySelector('[data-git-repo]')).toBeTruthy() })
+      const list = first.container.querySelector('[data-git-list]') as HTMLElement
+      act(() => {
+        list.scrollTop = 180
+        list.dispatchEvent(new Event('scroll'))
+      })
+      first.unmount()
+
+      const second = render(<GitBrowserView {...viewProps(backend.call, ui)} t={t} />)
+      await waitFor(() => { expect(second.container.querySelector('[data-git-repo]')).toBeTruthy() })
+      expect((second.container.querySelector('[data-git-list]') as HTMLElement).scrollTop).toBe(180)
+    } finally {
+      restore()
+    }
   })
 
   it('offers the permission page from a refusal and points at the header Notifications control', async () => {

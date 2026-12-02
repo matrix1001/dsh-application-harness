@@ -14,7 +14,7 @@ import { isAbsolute, sep } from 'node:path'
 import { readVersionedJson, writeVersionedJson } from './platform-files.ts'
 
 /** The schema version of the stored settings. */
-export const SETTINGS_VERSION = 1
+const SETTINGS_VERSION = 1
 
 /** The persisted application-area settings. */
 export interface AppSettings {

@@ -15,6 +15,7 @@
 ```bash
 export DSH_HOME="$HOME/.dsh-application-harness-release"
 export DSH_WORKSPACE="$HOME/dsh-workspaces/application-harness-release"
+# DSH_WORKSPACE 只被本仓 launcher（pnpm start 等）读取；dsh 以启动目录作为会话工作目录
 ```
 
 普通用户没有源码实例时可以使用默认 `DSH_HOME`；维护者不要把 Release 安装和 `pnpm dev` 混在同一 `DSH_HOME`。
@@ -38,7 +39,7 @@ pnpm run build:app -- notes         # 只构建一个应用（host + 可选视�
 
 `pnpm run build` 就是发布构建：本机、CI 和 tarball 使用同一条 npm 平台线，没有第二条构建。发布前用 `node scripts/test-plugin-local.mjs` 做 tarball 安装验收。
 
-`pnpm dev` 串行重建 host/client；client 改动后手动刷新，host 改动默认重启。`--hmr` 是实验性 host HMR overlay，不作为稳定契约，也不提供应用内重载按钮或 route。
+`pnpm dev` 串行重建 host/client，但只监听 `packages/`；client 改动后手动刷新，host 改动需重启 `pnpm dev`。`--hmr` 是实验性 host HMR overlay，不作为稳定契约，也不提供应用内重载按钮或 route。
 
 `pnpm start` 默认给日常实例加一个开发用 HMR overlay（`tmp/dev-reload.yml`，监听源码检出的 `apps/`）：用 `pnpm run build:app -- <app>` 只重建一个应用后，宿主自动重载该应用的插件行，不重启 dsh；视图改动刷新页面即可。`--no-dev-reload` 或 `DSH_DEV_RELOAD=0` 关闭。框架、bundle 接线、平台线和进程环境变化仍按重启处理；全量 `pnpm run build` 会重写所有应用产物，监听开启时会让所有应用行重载。
 
@@ -67,20 +68,24 @@ CI、README/START），以及示例组合里的平台行。前三类都有门禁
 
 维护者先按第 1 节设置独立 `DSH_HOME`。普通用户如果没有源码实例，可以省略 `DSH_HOME` 覆盖。
 
-已发布资产以 tarball 内 `deployment.yml` 的 `platform.declaredLine` 为准：当前 Release `0.1.2` 与 `dev` 源码线都基于 `0.2.3-alpha.3`；更早版本使用各自 tarball 内的平台线，不要混装。
+已发布资产以 tarball 内 `deployment.yml` 的 `platform.declaredLine` 为准：当前 Release `0.1.3` 与 `dev` 源码线都基于 `0.2.3-alpha.3`；更早版本使用各自 tarball 内的平台线，不要混装。
 
 ```bash
 # 创建独立 profile（只需一次）
 dsh --profile application-harness --from-default-profile web --dump-config
 
 # 校验 Release 资产（Linux）
-curl -fLO https://github.com/matrix1001/dsh-application-harness/releases/download/v0.1.2/matrix1001-dsh-application-harness-0.1.2.tgz
-curl -fLO https://github.com/matrix1001/dsh-application-harness/releases/download/v0.1.2/matrix1001-dsh-application-harness-0.1.2.tgz.sha256
-sha256sum -c matrix1001-dsh-application-harness-0.1.2.tgz.sha256
+curl -fLO https://github.com/matrix1001/dsh-application-harness/releases/download/v0.1.3/matrix1001-dsh-application-harness-0.1.3.tgz
+curl -fLO https://github.com/matrix1001/dsh-application-harness/releases/download/v0.1.3/matrix1001-dsh-application-harness-0.1.3.tgz.sha256
+sha256sum -c matrix1001-dsh-application-harness-0.1.3.tgz.sha256
+
+# 平台以启动目录作为会话工作目录；DSH_WORKSPACE 只被本仓 pnpm start 读取
+mkdir -p "$HOME/dsh-workspaces/application-harness-release"
+cd "$HOME/dsh-workspaces/application-harness-release"
 
 # 安装并启动
 dsh plugin --profile application-harness add \
-  https://github.com/matrix1001/dsh-application-harness/releases/download/v0.1.2/matrix1001-dsh-application-harness-0.1.2.tgz
+  https://github.com/matrix1001/dsh-application-harness/releases/download/v0.1.3/matrix1001-dsh-application-harness-0.1.3.tgz
 dsh --profile application-harness
 ```
 

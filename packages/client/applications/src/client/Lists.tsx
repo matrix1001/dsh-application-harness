@@ -313,12 +313,10 @@ export function ConfirmationsList({ confirmations, answer, cancelConfirmation, s
                     <code>{request.capability}</code>
                     <code>{callerLabel(request.caller)}</code>
                     <p>{request.reason}</p>
-                    {request.preview !== undefined && (
-                      <div className={css.confirmPreview} data-confirm-preview>
-                        <span>{request.preview.effect}</span>
-                        <code>{request.preview.args}</code>
-                      </div>
-                    )}
+                    <div className={css.confirmPreview} data-confirm-preview>
+                      <span>{request.preview.effect}</span>
+                      <code>{request.preview.args}</code>
+                    </div>
                     <time dateTime={request.at} title={request.at}>{localStamp(request.at)}</time>
                   </details>
                 </li>
